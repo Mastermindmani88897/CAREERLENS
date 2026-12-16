@@ -34,12 +34,12 @@ COPY --from=builder /app/dist /usr/share/nginx/html
 # Copy custom reverse proxy and SPA configuration
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 
-# Expose standard HTTP port
+# Expose standard HTTP port (default 80 for Compose; Render injects PORT)
 EXPOSE 80
 
-# Health check to verify Nginx is actively serving index.html
+# Health check verifying Nginx is actively serving on effective port
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD wget -q --spider http://localhost/ || exit 1
+    CMD wget -q --spider "http://localhost:${PORT:-80}/" || exit 1
 
-# Launch Nginx in foreground
-CMD ["nginx", "-g", "daemon off;"]
+# Launch Nginx bound to effective port (preserves port 80 when PORT is unset)
+CMD ["sh", "-c", "sed -i \"s/listen 80;/listen ${PORT:-80};/\" /etc/nginx/conf.d/default.conf && exec nginx -g 'daemon off;'"]

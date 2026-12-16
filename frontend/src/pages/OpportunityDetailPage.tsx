@@ -58,7 +58,9 @@ export function OpportunityDetailPage() {
   const [error, setError] = React.useState<string | null>(null)
 
   // Matching evaluation state
-  const [isAuthenticated, setIsAuthenticated] = React.useState<boolean>(false)
+  const [isAuthenticated] = React.useState<boolean>(() =>
+    Boolean(localStorage.getItem('access_token'))
+  )
   const [match, setMatch] = React.useState<MatchResponse | null>(null)
   const [matchLoading, setMatchLoading] = React.useState(false)
   const [evaluating, setEvaluating] = React.useState(false)
@@ -70,12 +72,6 @@ export function OpportunityDetailPage() {
   const [trackingLoading, setTrackingLoading] = React.useState(false)
   const [trackingError, setTrackingError] = React.useState<string | null>(null)
   const [isTransitionModalOpen, setIsTransitionModalOpen] = React.useState(false)
-
-  // Check authentication status on mount
-  React.useEffect(() => {
-    const token = localStorage.getItem('access_token')
-    setIsAuthenticated(Boolean(token))
-  }, [])
 
   // Fetch opportunity detail
   const fetchDetail = React.useCallback(async () => {

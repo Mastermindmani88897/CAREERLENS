@@ -26,19 +26,22 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
-# Pre-cache local sentence-transformers embedding model for fast offline startup
-ENV HF_HOME=/opt/cache/huggingface
-RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')"
+# Pre-cache local sentence-transformers embedding model & Playwright Chromium browser
+ENV HF_HOME=/opt/cache/huggingface \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/cache/ms-playwright
+RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')" && \
+    playwright install chromium
 
 # -----------------------------------------------------------------------------
 # Stage 2: Minimal Production Runtime
 # -----------------------------------------------------------------------------
 FROM python:3.12-slim-bookworm AS runner
 
-# Install minimal runtime dependencies (curl for container health checks)
+# Install minimal runtime dependencies (curl for probes + Chromium shared libraries)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     libpq5 \
+    && /opt/venv/bin/playwright install-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 
 # Security: Create non-root unprivileged service account
@@ -47,9 +50,10 @@ RUN groupadd -g 10001 careerlens && \
 
 WORKDIR /app
 
-# Copy virtual environment and pre-cached embeddings from builder
+# Copy virtual environment, pre-cached embeddings, and Playwright Chromium runtime
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder --chown=careerlens:careerlens /opt/cache/huggingface /app/.cache/huggingface
+COPY --from=builder --chown=careerlens:careerlens /opt/cache/ms-playwright /app/.cache/ms-playwright
 
 # Environment configuration
 ENV PATH="/opt/venv/bin:$PATH" \
@@ -57,6 +61,7 @@ ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     HF_HOME=/app/.cache/huggingface \
     HF_HUB_DISABLE_SYMLINKS_WARNING=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/app/.cache/ms-playwright \
     RESUME_UPLOAD_DIR=/app/data/uploads/resumes
 
 # Prepare writable directories for non-root user

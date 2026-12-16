@@ -41,3 +41,21 @@ def test_health_requires_no_auth(client: TestClient):
     response = client.get("/api/v1/health", headers={})
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+
+
+def test_normalize_async_database_url_for_render_and_paas():
+    """Verify Render/PaaS postgres:// and postgresql:// URIs normalize cleanly to asyncpg."""
+    from app.core.config import _normalize_async_database_url
+
+    assert (
+        _normalize_async_database_url("postgres://user:pass@dpg-host:5432/careerlens")
+        == "postgresql+asyncpg://user:pass@dpg-host:5432/careerlens"
+    )
+    assert (
+        _normalize_async_database_url("postgresql://user:pass@dpg-host:5432/careerlens")
+        == "postgresql+asyncpg://user:pass@dpg-host:5432/careerlens"
+    )
+    assert (
+        _normalize_async_database_url("postgresql+asyncpg://user:pass@localhost:5432/db")
+        == "postgresql+asyncpg://user:pass@localhost:5432/db"
+    )

@@ -72,6 +72,16 @@ services:
       LLM_PROVIDER: ${LLM_PROVIDER:-none}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-false}
+      GREENHOUSE_BOARD_TOKENS: ${GREENHOUSE_BOARD_TOKENS:-}
+      LEVER_SITE_TOKENS: ${LEVER_SITE_TOKENS:-}
+      ADZUNA_APP_ID: ${ADZUNA_APP_ID:-}
+      ADZUNA_APP_KEY: ${ADZUNA_APP_KEY:-}
+      USAJOBS_API_KEY: ${USAJOBS_API_KEY:-}
+      USAJOBS_EMAIL: ${USAJOBS_EMAIL:-}
+      AUTOFILL_ENABLED: ${AUTOFILL_ENABLED:-false}
+      AUTOFILL_BROWSER_HEADLESS: ${AUTOFILL_BROWSER_HEADLESS:-true}
+      AUTOFILL_ALLOWED_ATS_DOMAINS: ${AUTOFILL_ALLOWED_ATS_DOMAINS:-boards.greenhouse.io,job-boards.greenhouse.io,jobs.lever.co}
     volumes:
       - resume_uploads:/app/data/uploads/resumes
     depends_on:

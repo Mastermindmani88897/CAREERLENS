@@ -137,10 +137,19 @@ class Settings(BaseSettings):
 
     @property
     def effective_database_url(self) -> str:
-        """Return the database URL appropriate for the active environment."""
-        if self.ENVIRONMENT.lower() == "test":
-            return self.TEST_DATABASE_URL
-        return self.DATABASE_URL
+        """Return the asyncpg-compatible database URL appropriate for the active environment."""
+        raw = self.TEST_DATABASE_URL if self.ENVIRONMENT.lower() == "test" else self.DATABASE_URL
+        return _normalize_async_database_url(raw)
+
+
+def _normalize_async_database_url(url: str) -> str:
+    """Normalize managed PostgreSQL URIs (postgres:// or postgresql://) to postgresql+asyncpg://."""
+    trimmed = url.strip()
+    if trimmed.startswith("postgres://"):
+        return "postgresql+asyncpg://" + trimmed[len("postgres://") :]
+    if trimmed.startswith("postgresql://"):
+        return "postgresql+asyncpg://" + trimmed[len("postgresql://") :]
+    return trimmed
 
 
 settings = Settings()
