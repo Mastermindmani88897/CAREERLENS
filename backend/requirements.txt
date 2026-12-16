@@ -32,4 +32,7 @@ numpy>=1.26.0,<3.0.0
 # HTTP Client for External Connectors (Phase 26.3)
 httpx>=0.27.0,<1.0.0
 
+# Browser Automation for External Application Autofill (Phase 27.3)
+playwright>=1.48.0,<2.0.0
+
 

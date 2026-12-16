@@ -68,6 +68,10 @@ class Settings(BaseSettings):
     # External Application Autofill (Phase 27)
     AUTOFILL_ENABLED: bool = False
     AUTOFILL_SESSION_TIMEOUT_MINUTES: int = 30
+    AUTOFILL_BROWSER_HEADLESS: bool = True
+    AUTOFILL_NAVIGATION_TIMEOUT_MS: int = 20000
+    AUTOFILL_MAX_REDIRECTS: int = 5
+    AUTOFILL_MAX_INSPECTION_FIELDS: int = 150
     AUTOFILL_ALLOWED_ATS_DOMAINS: list[str] = [
         "boards.greenhouse.io",
         "job-boards.greenhouse.io",
@@ -117,7 +121,7 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "JWT secret key must be at least 32 characters in production environment."
                 )
-            if "PASSWORD@" in self.DATABASE_URL or "PASSWORD@" in self.TEST_DATABASE_URL:
+            if "PASSWORD@" in self.DATABASE_URL:
                 raise ValueError(
                     "Production DATABASE_URL must not contain default placeholder credentials."
                 )

@@ -48,3 +48,22 @@ class ResumeNotFoundError(AutofillError):
 
 class AutofillSessionNotFoundError(AutofillError):
     """Raised when the requested autofill session is not found or not owned by the candidate."""
+
+
+class AutofillStateError(AutofillError):
+    """Raised when an autofill session is expired, cancelled, or in an incompatible state."""
+
+
+class BrowserAutomationError(AutofillError):
+    """Raised when Playwright browser startup or context lifecycle fails."""
+
+
+class FormInspectionError(AutofillError):
+    """Raised when navigating to or inspecting an external ATS form fails or times out."""
+
+
+class AccessRestrictedError(AutofillError):
+    """
+    Raised when an external ATS page presents a CAPTCHA, authentication wall,
+    or anti-bot challenge. CareerLens never attempts to bypass these restrictions.
+    """

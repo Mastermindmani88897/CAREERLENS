@@ -490,3 +490,60 @@ This catalog provides an exact, comprehensive specification of all 34 REST API e
     "withdrawn": []
   }
   ```
+
+---
+
+### 2.9. External Application Autofill (`/api/v1/autofill`, Phase 27.2 & 27.3)
+
+All `/api/v1/autofill/*` endpoints require `Authorization: Bearer <token>`, candidate ownership verification, and `AUTOFILL_ENABLED=true` (`503 Service Unavailable` when disabled). CareerLens never bypasses CAPTCHAs/auth walls and never auto-submits external applications.
+
+#### 46. Prepare Autofill Session
+- **Endpoint**: `POST /api/v1/autofill/prepare`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Validates the opportunity's external application URL (HTTPS, ATS allowlist, SSRF DNS/IP check), detects supported ATS provider (`greenhouse` or `lever`), builds a verified candidate payload, and creates or idempotently reuses an active `AutofillSession`.
+- **Request Body (`AutofillPrepareRequest`)**:
+  ```json
+  {
+    "opportunity_id": "c1d2e3f4-5678-90ab-cdef-1234567890ab",
+    "resume_id": null
+  }
+  ```
+- **Response `201 Created` (`AutofillSessionResponse`)**
+- **Errors**: `400 Bad Request` (invalid/SSRF URL or unsupported ATS), `404 Not Found` (profile, opportunity, or resume missing), `422 Unprocessable Content` (inactive opportunity), `503 Service Unavailable` (`AUTOFILL_ENABLED=false`).
+
+#### 47. Inspect External Application Form & Generate Preview
+- **Endpoint**: `POST /api/v1/autofill/{session_id}/inspect`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Re-validates the session target URL, opens the ATS page in an isolated Playwright headless Chromium context, detects form fields (`text`, `email`, `tel`, `url`, `number`, `textarea`, `select`, `radio`, `checkbox`, `file`), maps detected fields against verified candidate data, flags uncertain/missing required fields, persists the inspection snapshot, and transitions session status to `candidate_review`.
+- **Response `200 OK` (`AutofillPreviewResponse`)**
+- **Errors**: `404 Not Found` (session not found or unauthorized), `409 Conflict` (session cancelled, expired, or already submitted), `422 Unprocessable Content` (CAPTCHA/auth wall detected without bypass, or navigation timeout/failure), `503 Service Unavailable` (autofill or Playwright runtime unavailable).
+
+#### 48. Get Autofill Session Details
+- **Endpoint**: `GET /api/v1/autofill/{session_id}`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Retrieves the current `AutofillSessionResponse` including any persisted inspection fields, mappings, and preview summary.
+
+#### 49. Get Detected Form Fields
+- **Endpoint**: `GET /api/v1/autofill/{session_id}/fields`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Returns `DetectedFieldsResponse` with detected controls, accessible labels, required flags, options, and stable locator strategies.
+
+#### 50. Get Candidate-to-Form Field Mappings
+- **Endpoint**: `GET /api/v1/autofill/{session_id}/mappings`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Returns `FieldMappingsResponse` detailing `mappings`, `uncertain_mappings`, `mapped_count`, and `uncertain_count`.
+
+#### 51. Get Missing Required Fields
+- **Endpoint**: `GET /api/v1/autofill/{session_id}/missing-fields`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Returns `MissingFieldsResponse` listing required external form fields lacking verified candidate data alongside baseline profile missing disclosures.
+
+#### 52. Get Structured Autofill Preview
+- **Endpoint**: `GET /api/v1/autofill/{session_id}/preview`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Returns the full `AutofillPreviewResponse` combining session metadata, detected fields, mappings, uncertain mappings, missing required fields, and readiness summary.
+
+#### 53. Cancel Autofill Session
+- **Endpoint**: `POST /api/v1/autofill/{session_id}/cancel`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Transitions an active autofill session to `cancelled` (`409 Conflict` if already `submitted_verified`).

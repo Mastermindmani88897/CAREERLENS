@@ -48,6 +48,16 @@ def build_normalized_autofill_payload(
     # 1. Contact information
     email = profile.user.email if (profile.user and profile.user.email) else ""
     phone = profile.phone or ""
+    location_parts = [
+        p.strip()
+        for p in (
+            profile.location_city or "",
+            profile.location_state or "",
+            profile.location_country or "",
+        )
+        if p and p.strip()
+    ]
+    location_full = ", ".join(location_parts)
 
     contact = {
         "first_name": first_name,
@@ -58,6 +68,7 @@ def build_normalized_autofill_payload(
         "location_city": profile.location_city or "",
         "location_state": profile.location_state or "",
         "location_country": profile.location_country or "",
+        "location_full": location_full,
         "linkedin_url": profile.linkedin_url or "",
         "github_url": profile.github_url or "",
         "portfolio_url": profile.portfolio_url or "",
@@ -79,6 +90,7 @@ def build_normalized_autofill_payload(
                     ),
                     "start_date": edu.start_date.isoformat() if edu.start_date else None,
                     "end_date": edu.end_date.isoformat() if edu.end_date else None,
+                    "graduation_year": edu.end_date.year if edu.end_date else None,
                     "is_current": edu.is_current,
                     "grade": edu.grade,
                 }
@@ -100,10 +112,25 @@ def build_normalized_autofill_payload(
                 }
             )
 
-    # 4. Verified skills
+    # 4. Projects
+    projects = []
+    profile_projects = getattr(profile, "projects", None)
+    if profile_projects:
+        for proj in profile_projects:
+            projects.append(
+                {
+                    "title": proj.title,
+                    "description": proj.description,
+                    "technologies": proj.technologies or [],
+                    "project_url": proj.project_url,
+                    "repo_url": proj.repo_url,
+                }
+            )
+
+    # 5. Verified skills
     skills = [s.skill_name for s in (profile.skills or []) if s.skill_name]
 
-    # 5. Safe resume metadata (NO raw full text)
+    # 6. Safe resume metadata (NO raw full text)
     resume_meta = None
     if resume is not None:
         resume_meta = {
@@ -118,11 +145,12 @@ def build_normalized_autofill_payload(
         "contact": contact,
         "educations": educations,
         "experiences": experiences,
+        "projects": projects,
         "skills": skills,
         "resume": resume_meta,
     }
 
-    # 6. Evaluate missing fields requiring candidate intervention
+    # 7. Evaluate missing fields requiring candidate intervention
     missing_fields: list[str] = []
     if not first_name or not last_name:
         missing_fields.append("contact.legal_name")

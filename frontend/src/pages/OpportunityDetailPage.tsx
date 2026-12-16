@@ -28,6 +28,7 @@ import {
 
 import { ApplicationStatusBadge } from '@/components/applications/ApplicationStatusBadge'
 import { StatusTransitionModal } from '@/components/applications/StatusTransitionModal'
+import { AutofillPreparationPanel } from '@/components/autofill/AutofillPreparationPanel'
 import { EligibilityBadge } from '@/components/matching/EligibilityBadge'
 import { MatchExplanationCard } from '@/components/matching/MatchExplanationCard'
 import { MatchScoreCard } from '@/components/matching/MatchScoreCard'
@@ -562,6 +563,13 @@ export function OpportunityDetailPage() {
           </div>
         )}
       </section>
+
+      {/* External Application Autofill Preparation & Preview (Phase 27.3) */}
+      <AutofillPreparationPanel
+        opportunityId={opportunity.id}
+        jobUrl={opportunity.job_url}
+        isAuthenticated={isAuthenticated}
+      />
 
       {/* Two Column Layout: Description and Skills/Details */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
