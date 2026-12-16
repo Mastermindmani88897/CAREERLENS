@@ -1,5 +1,5 @@
 """
-Pydantic schemas for Phase 27 External Application Autofill (Phases 27.2, 27.3 & 27.4).
+Pydantic schemas for Phase 27 External Application Autofill (Phases 27.2, 27.3, 27.4 & 27.5).
 """
 
 from __future__ import annotations
@@ -210,6 +210,155 @@ def extract_execution_snapshot(diagnostic_metadata: dict[str, Any] | None) -> di
     return raw if isinstance(raw, dict) else {}
 
 
+def extract_review_snapshot(diagnostic_metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Safely extract Phase 27.5 review data stored inside diagnostic_metadata."""
+    meta = diagnostic_metadata or {}
+    raw = meta.get("review")
+    return raw if isinstance(raw, dict) else {}
+
+
+class UnansweredRequiredQuestionSchema(BaseModel):
+    """Reference to a required screening or application question still lacking an answer."""
+
+    field_key: str
+    question_text: str
+    question_type: str
+    question_category: str
+
+
+class ApplicationQuestionSchema(BaseModel):
+    """Detected application/screening question with verified suggestion & candidate answer state."""
+
+    field_key: str
+    question_text: str
+    field_type: str
+    question_type: str
+    question_category: str
+    required: bool = False
+    description: str | None = None
+    placeholder: str | None = None
+    options: list[FieldOptionSchema] = Field(default_factory=list)
+    mapping_status: str = "unmapped"
+    candidate_source: str | None = None
+    suggested_answer: Any = None
+    suggestion_source: str = "none"
+    is_ai_generated: bool = False
+    is_uncertain: bool = False
+    suggestion_reason: str | None = None
+    answer: Any = None
+    answer_source: str = "none"
+    confirmed: bool = False
+    updated_at: str | None = None
+
+
+class ReviewSummarySchema(BaseModel):
+    """Aggregate completion metrics for Phase 27.5 missing answers and candidate review."""
+
+    total_questions: int = 0
+    required_questions_count: int = 0
+    answered_count: int = 0
+    confirmed_count: int = 0
+    unanswered_required_count: int = 0
+    unanswered_required_questions: list[UnansweredRequiredQuestionSchema] = Field(
+        default_factory=list
+    )
+    all_required_answered: bool = False
+    all_required_confirmed: bool = False
+    ready_for_confirmation: bool = False
+    submitted: bool = False
+
+
+class ApplicationQuestionsResponse(BaseModel):
+    """Response for GET /api/v1/autofill/{session_id}/questions."""
+
+    session_id: uuid.UUID
+    status: str
+    questions: list[ApplicationQuestionSchema] = Field(default_factory=list)
+    summary: ReviewSummarySchema = Field(default_factory=ReviewSummarySchema)
+
+
+class SuggestedAnswerItemSchema(BaseModel):
+    """Verified candidate suggestion item for a question without fabricating answers."""
+
+    field_key: str
+    question_text: str
+    question_type: str
+    question_category: str
+    required: bool = False
+    suggested_answer: Any = None
+    suggestion_source: str = "none"
+    is_ai_generated: bool = False
+    is_uncertain: bool = False
+    suggestion_reason: str | None = None
+    options: list[FieldOptionSchema] = Field(default_factory=list)
+
+
+class SuggestedAnswersResponse(BaseModel):
+    """Response for GET /api/v1/autofill/{session_id}/suggested-answers."""
+
+    session_id: uuid.UUID
+    status: str
+    suggestions: list[SuggestedAnswerItemSchema] = Field(default_factory=list)
+    total_suggested: int = 0
+    uncertain_count: int = 0
+
+
+class AnswerSubmissionItem(BaseModel):
+    """Single answer payload inside SaveAnswersRequest."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field_key: str = Field(..., min_length=1)
+    answer: Any = None
+    confirmed: bool | None = None
+
+
+class SaveAnswersRequest(BaseModel):
+    """Request body for POST /api/v1/autofill/{session_id}/answers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    answers: list[AnswerSubmissionItem] = Field(..., min_length=1)
+    confirm_all_provided: bool = False
+
+
+class UpdateSingleAnswerRequest(BaseModel):
+    """Request body for PUT /api/v1/autofill/{session_id}/answers/{field_key}."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    answer: Any = None
+    confirmed: bool | None = None
+
+
+class ConfirmAnswersRequest(BaseModel):
+    """Optional request body for POST /api/v1/autofill/{session_id}/answers/confirm."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field_keys: list[str] | None = None
+    confirm_all_answered: bool = True
+
+
+class ReviewSummaryResponse(BaseModel):
+    """Complete candidate review summary & saved draft answers (never submitted in Phase 27.5)."""
+
+    session_id: uuid.UUID
+    opportunity_id: uuid.UUID
+    ats_provider: str
+    target_url: str
+    status: str
+    reviewed_at: str | None = None
+    draft_saved: bool = True
+    submitted: bool = False
+    notice: str = (
+        "Candidate answers and review status have been saved as a draft. "
+        "External application was NOT submitted."
+    )
+    summary: ReviewSummarySchema = Field(default_factory=ReviewSummarySchema)
+    questions: list[ApplicationQuestionSchema] = Field(default_factory=list)
+
+
 class AutofillSessionResponse(BaseModel):
     """Structured response detailing the prepared/inspected/executed autofill session."""
 
@@ -248,6 +397,11 @@ class AutofillSessionResponse(BaseModel):
     execution_summary: ExecutionSummarySchema | None = None
     resume_attachment: ResumeAttachmentResultSchema | None = None
     execution_field_results: list[FieldExecutionResultSchema] = Field(default_factory=list)
+
+    # Phase 27.5 screening questions & candidate review draft views
+    reviewed_at: str | None = None
+    review_summary: ReviewSummarySchema | None = None
+    questions: list[ApplicationQuestionSchema] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def populate_inspection_fields(self) -> AutofillSessionResponse:
@@ -301,6 +455,21 @@ class AutofillSessionResponse(BaseModel):
                 self.execution_field_results = [
                     FieldExecutionResultSchema.model_validate(item)
                     for item in exec_snap.get("field_results", [])
+                ]
+
+        review_snap = extract_review_snapshot(self.diagnostic_metadata)
+        if review_snap:
+            self.reviewed_at = review_snap.get("reviewed_at")
+            if (
+                "summary" in review_snap
+                and isinstance(review_snap.get("summary"), dict)
+                and self.review_summary is None
+            ):
+                self.review_summary = ReviewSummarySchema.model_validate(review_snap["summary"])
+            if "questions" in review_snap and not self.questions:
+                self.questions = [
+                    ApplicationQuestionSchema.model_validate(item)
+                    for item in review_snap.get("questions", [])
                 ]
 
         return self

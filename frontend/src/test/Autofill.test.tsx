@@ -6,9 +6,11 @@ import { AutofillPreparationPanel } from '@/components/autofill/AutofillPreparat
 import * as autofillService from '@/services/autofillService'
 import { renderWithRouter } from '@/test/test-utils'
 import type {
+  ApplicationQuestionsResponse,
   AutofillExecutionResponse,
   AutofillPreviewResponse,
   AutofillSessionResponse,
+  ReviewSummaryResponse,
 } from '@/types/autofill'
 
 const mockSession: AutofillSessionResponse = {
@@ -404,6 +406,261 @@ describe('Phase 27.3 AutofillPreparationPanel & Service', () => {
     await user.click(screen.getByTestId('start-autofill-btn'))
     expect(await screen.findByTestId('autofill-error-alert')).toHaveTextContent(
       'Execution timed out.'
+    )
+  })
+
+  it('loads screening questions, validates required answers, saves draft, and confirms review without submitting', async () => {
+    const initialQuestions: ApplicationQuestionsResponse = {
+      session_id: 'sess-273-001',
+      status: 'candidate_review',
+      questions: [
+        {
+          field_key: 'work_auth',
+          question_text: 'Are you legally authorized to work?',
+          field_type: 'radio',
+          question_type: 'yes_no',
+          question_category: 'work_authorization',
+          required: true,
+          options: [
+            { value: 'yes', label: 'Yes' },
+            { value: 'no', label: 'No' },
+          ],
+          mapping_status: 'missing',
+          suggested_answer: null,
+          suggestion_source: 'none',
+          is_ai_generated: false,
+          is_uncertain: false,
+          suggestion_reason: 'Work authorization cannot be inferred automatically.',
+          answer: null,
+          answer_source: 'none',
+          confirmed: false,
+        },
+        {
+          field_key: 'school',
+          question_text: 'University / College',
+          field_type: 'text',
+          question_type: 'text',
+          question_category: 'education',
+          required: false,
+          options: [],
+          mapping_status: 'uncertain',
+          suggested_answer: 'Oxford University',
+          suggestion_source: 'candidate_profile',
+          is_ai_generated: false,
+          is_uncertain: true,
+          suggestion_reason: 'Matched from your candidate profile education.',
+          answer: 'Oxford University',
+          answer_source: 'profile_suggested',
+          confirmed: false,
+        },
+      ],
+      summary: {
+        total_questions: 2,
+        required_questions_count: 1,
+        answered_count: 1,
+        confirmed_count: 0,
+        unanswered_required_count: 1,
+        unanswered_required_questions: [
+          {
+            field_key: 'work_auth',
+            question_text: 'Are you legally authorized to work?',
+            question_type: 'yes_no',
+            question_category: 'work_authorization',
+          },
+        ],
+        all_required_answered: false,
+        all_required_confirmed: false,
+        ready_for_confirmation: false,
+        submitted: false,
+      },
+    }
+
+    const savedReview: ReviewSummaryResponse = {
+      session_id: 'sess-273-001',
+      opportunity_id: 'opp-001',
+      ats_provider: 'greenhouse',
+      target_url: 'https://boards.greenhouse.io/acme/jobs/12345',
+      status: 'candidate_review',
+      reviewed_at: '2026-12-16T10:05:00Z',
+      draft_saved: true,
+      submitted: false,
+      notice:
+        'Candidate answers and review status have been saved as a draft. External application was NOT submitted.',
+      summary: {
+        total_questions: 2,
+        required_questions_count: 1,
+        answered_count: 2,
+        confirmed_count: 2,
+        unanswered_required_count: 0,
+        unanswered_required_questions: [],
+        all_required_answered: true,
+        all_required_confirmed: true,
+        ready_for_confirmation: true,
+        submitted: false,
+      },
+      questions: [
+        {
+          ...initialQuestions.questions[0],
+          answer: 'Yes',
+          answer_source: 'candidate_provided',
+          confirmed: true,
+        },
+        {
+          ...initialQuestions.questions[1],
+          answer: 'University of Oxford',
+          answer_source: 'candidate_provided',
+          is_uncertain: false,
+          confirmed: true,
+        },
+      ],
+    }
+
+    vi.spyOn(autofillService, 'prepareAutofillSession').mockResolvedValueOnce(
+      mockSession
+    )
+    vi.spyOn(autofillService, 'inspectAutofillSession').mockResolvedValueOnce(
+      mockPreview
+    )
+    vi.spyOn(autofillService, 'getApplicationQuestions').mockResolvedValueOnce(
+      initialQuestions
+    )
+    const saveSpy = vi
+      .spyOn(autofillService, 'saveApplicationAnswers')
+      .mockResolvedValueOnce(savedReview)
+    const confirmSpy = vi
+      .spyOn(autofillService, 'confirmApplicationAnswers')
+      .mockResolvedValueOnce(savedReview)
+
+    const user = userEvent.setup()
+    renderWithRouter(
+      <AutofillPreparationPanel
+        opportunityId="opp-001"
+        jobUrl="https://boards.greenhouse.io/acme/jobs/12345"
+        isAuthenticated={true}
+      />
+    )
+
+    await user.click(screen.getByTestId('prepare-autofill-btn'))
+    await user.click(await screen.findByTestId('inspect-autofill-btn'))
+
+    const questionsTab = await screen.findByTestId('tab-questions-review')
+    await user.click(questionsTab)
+
+    expect(
+      await screen.findByTestId('autofill-review-section')
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('review-unanswered-required')).toHaveTextContent(
+      'Are you legally authorized to work?'
+    )
+    expect(screen.getByTestId('question-card-school')).toHaveTextContent(
+      'Profile Suggestion'
+    )
+    expect(screen.getByTestId('question-card-school')).toHaveTextContent(
+      'Uncertain'
+    )
+
+    // Validation prevents confirming while required question is unanswered
+    await user.click(screen.getByTestId('confirm-review-answers-btn'))
+    expect(await screen.findByTestId('review-error-alert')).toHaveTextContent(
+      'All required questions must be validly answered before confirming.'
+    )
+    expect(
+      screen.getByTestId('question-error-work_auth')
+    ).toBeInTheDocument()
+
+    // Provide required Yes/No answer and edit suggested school
+    const workAuthCard = screen.getByTestId('question-card-work_auth')
+    const yesBtn = workAuthCard.querySelector('button')
+    expect(yesBtn).not.toBeNull()
+    await user.click(yesBtn as HTMLButtonElement)
+
+    const schoolInput = screen.getByLabelText(/^University \/ College$/i)
+    await user.clear(schoolInput)
+    await user.type(schoolInput, 'University of Oxford')
+
+    // Save draft then confirm review without submitting
+    await user.click(screen.getByTestId('save-draft-answers-btn'))
+    expect(saveSpy).toHaveBeenCalledTimes(1)
+    expect(await screen.findByTestId('review-draft-notice')).toHaveTextContent(
+      'External application was NOT submitted.'
+    )
+
+    await user.click(screen.getByTestId('confirm-review-answers-btn'))
+    await waitFor(() => {
+      expect(confirmSpy).toHaveBeenCalledWith('sess-273-001', {
+        confirm_all_answered: true,
+      })
+    })
+    expect(
+      screen.getByText(/All required questions are answered and confirmed/i)
+    ).toBeInTheDocument()
+  })
+
+  it('surfaces backend API error when saving reviewed answers fails', async () => {
+    vi.spyOn(autofillService, 'prepareAutofillSession').mockResolvedValueOnce(
+      mockSession
+    )
+    vi.spyOn(autofillService, 'inspectAutofillSession').mockResolvedValueOnce(
+      mockPreview
+    )
+    vi.spyOn(autofillService, 'getApplicationQuestions').mockResolvedValueOnce({
+      session_id: 'sess-273-001',
+      status: 'candidate_review',
+      questions: [
+        {
+          field_key: 'notice',
+          question_text: 'Notice Period',
+          field_type: 'text',
+          question_type: 'text',
+          question_category: 'availability_and_notice_period',
+          required: false,
+          options: [],
+          mapping_status: 'unmapped',
+          suggested_answer: null,
+          suggestion_source: 'none',
+          is_ai_generated: false,
+          is_uncertain: false,
+          answer: null,
+          answer_source: 'none',
+          confirmed: false,
+        },
+      ],
+      summary: {
+        total_questions: 1,
+        required_questions_count: 0,
+        answered_count: 0,
+        confirmed_count: 0,
+        unanswered_required_count: 0,
+        unanswered_required_questions: [],
+        all_required_answered: true,
+        all_required_confirmed: true,
+        ready_for_confirmation: true,
+        submitted: false,
+      },
+    })
+    vi.spyOn(autofillService, 'saveApplicationAnswers').mockRejectedValueOnce(
+      new autofillService.AutofillError('Session expired during review.', 409)
+    )
+
+    const user = userEvent.setup()
+    renderWithRouter(
+      <AutofillPreparationPanel
+        opportunityId="opp-001"
+        jobUrl="https://boards.greenhouse.io/acme/jobs/12345"
+        isAuthenticated={true}
+      />
+    )
+
+    await user.click(screen.getByTestId('prepare-autofill-btn'))
+    await user.click(await screen.findByTestId('inspect-autofill-btn'))
+    await user.click(await screen.findByTestId('tab-questions-review'))
+
+    const noticeInput = await screen.findByLabelText(/Notice Period/i)
+    await user.type(noticeInput, '2 weeks')
+    await user.click(screen.getByTestId('save-draft-answers-btn'))
+
+    expect(await screen.findByTestId('review-error-alert')).toHaveTextContent(
+      'Session expired during review.'
     )
   })
 })

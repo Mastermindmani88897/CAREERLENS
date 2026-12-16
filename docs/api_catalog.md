@@ -575,3 +575,34 @@ All `/api/v1/autofill/*` endpoints require `Authorization: Bearer <token>`, cand
 - **Endpoint**: `GET /api/v1/autofill/{session_id}/execution/summary`
 - **Authentication**: Required (`Bearer <token>`)
 - **Purpose**: Returns `ExecutionSummaryResponse` with total detected, filled, verified, skipped, failed counts, and resume attachment status.
+
+#### 58. Get Application & Screening Questions (Phase 27.5)
+- **Endpoint**: `GET /api/v1/autofill/{session_id}/questions`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Returns `ApplicationQuestionsResponse` with classified application/screening questions (`text`, `long_answer`, `yes_no`, `single_choice`, `multiple_choice`, `numeric`, `date`), categories, verified suggestions, candidate answers, and review summary counts.
+
+#### 59. Get Verified Suggested Answers (Phase 27.5)
+- **Endpoint**: `GET /api/v1/autofill/{session_id}/suggested-answers`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Returns `SuggestedAnswersResponse` containing verified candidate-profile/resume answer suggestions and uncertainty markers without fabricating personal, compensation, work-authorization, or relocation answers.
+
+#### 60. Save Candidate Application Answers (Draft)
+- **Endpoint**: `POST /api/v1/autofill/{session_id}/answers`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Validates and saves a batch of candidate-provided or edited answers (`SaveAnswersRequest`) to the autofill session draft (`submitted: false`).
+- **Errors**: `404 Not Found`, `409 Conflict` (cancelled, expired, submitted, or uninspected session), `422 Unprocessable Content` (required answer missing, invalid format/date/numeric/option).
+
+#### 61. Update Single Candidate Answer (Draft)
+- **Endpoint**: `PUT /api/v1/autofill/{session_id}/answers/{field_key}`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Validates and updates a single question's answer and confirmation state (`UpdateSingleAnswerRequest`) without triggering external submission.
+
+#### 62. Confirm Reviewed Application Answers
+- **Endpoint**: `POST /api/v1/autofill/{session_id}/answers/confirm`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Confirms specified answered questions or all answered questions (`ConfirmAnswersRequest`) after verifying required questions are answered, keeping `submitted: false` until explicit submission confirmation.
+
+#### 63. Get Candidate Review Summary
+- **Endpoint**: `GET /api/v1/autofill/{session_id}/review`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Returns `ReviewSummaryResponse` containing the full saved review draft, question states, unanswered required questions list, readiness flags, and explicit non-submission notice.

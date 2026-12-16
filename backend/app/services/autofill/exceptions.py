@@ -67,3 +67,11 @@ class AccessRestrictedError(AutofillError):
     Raised when an external ATS page presents a CAPTCHA, authentication wall,
     or anti-bot challenge. CareerLens never attempts to bypass these restrictions.
     """
+
+
+class AnswerValidationError(AutofillError):
+    """Raised when candidate-provided answers fail type, option, or required validation."""
+
+    def __init__(self, message: str, field_errors: dict[str, str] | None = None) -> None:
+        super().__init__(message)
+        self.field_errors = field_errors or {}

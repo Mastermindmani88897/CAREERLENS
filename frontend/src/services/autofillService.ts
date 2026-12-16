@@ -5,15 +5,21 @@
  */
 
 import type {
+  ApplicationQuestionsResponse,
   AutofillExecuteRequest,
   AutofillExecutionResponse,
   AutofillPreviewResponse,
   AutofillSessionResponse,
+  ConfirmAnswersRequest,
   DetectedFieldsResponse,
   ExecutionFieldResultsResponse,
   ExecutionSummaryResponse,
   FieldMappingsResponse,
   MissingFieldsResponse,
+  ReviewSummaryResponse,
+  SaveAnswersRequest,
+  SuggestedAnswersResponse,
+  UpdateSingleAnswerRequest,
 } from '@/types/autofill'
 
 export class AutofillError extends Error {
@@ -306,4 +312,96 @@ export async function getExecutionSummary(
   }
 
   return response.json()
+}
+
+async function requestAutofillJson<T>(
+  url: string,
+  method: 'GET' | 'POST' | 'PUT',
+  token?: string,
+  body?: unknown
+): Promise<T> {
+  const response = await fetch(url, {
+    method,
+    headers: getAuthHeaders(token),
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  })
+
+  if (!response.ok) {
+    throw new AutofillError(await parseErrorMessage(response), response.status)
+  }
+
+  return response.json() as Promise<T>
+}
+
+export async function getApplicationQuestions(
+  sessionId: string,
+  token?: string
+): Promise<ApplicationQuestionsResponse> {
+  return requestAutofillJson<ApplicationQuestionsResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/questions`,
+    'GET',
+    token
+  )
+}
+
+export async function getSuggestedAnswers(
+  sessionId: string,
+  token?: string
+): Promise<SuggestedAnswersResponse> {
+  return requestAutofillJson<SuggestedAnswersResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/suggested-answers`,
+    'GET',
+    token
+  )
+}
+
+export async function saveApplicationAnswers(
+  sessionId: string,
+  payload: SaveAnswersRequest,
+  token?: string
+): Promise<ReviewSummaryResponse> {
+  return requestAutofillJson<ReviewSummaryResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/answers`,
+    'POST',
+    token,
+    payload
+  )
+}
+
+export async function updateSingleAnswer(
+  sessionId: string,
+  fieldKey: string,
+  payload: UpdateSingleAnswerRequest,
+  token?: string
+): Promise<ReviewSummaryResponse> {
+  return requestAutofillJson<ReviewSummaryResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/answers/${encodeURIComponent(fieldKey)}`,
+    'PUT',
+    token,
+    payload
+  )
+}
+
+export async function confirmApplicationAnswers(
+  sessionId: string,
+  payload: ConfirmAnswersRequest = { confirm_all_answered: true },
+  token?: string
+): Promise<ReviewSummaryResponse> {
+  return requestAutofillJson<ReviewSummaryResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/answers/confirm`,
+    'POST',
+    token,
+    payload
+  )
+}
+
+export async function getReviewSummary(
+  sessionId: string,
+  token?: string
+): Promise<ReviewSummaryResponse> {
+  return requestAutofillJson<ReviewSummaryResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/review`,
+    'GET',
+    token
+  )
 }

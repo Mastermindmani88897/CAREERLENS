@@ -1,9 +1,10 @@
 /**
- * AutofillPreparationPanel for Phases 27.3 & 27.4.
+ * AutofillPreparationPanel for Phases 27.3, 27.4 & 27.5.
  * Enables authenticated candidates to:
  * - Prepare an ATS autofill session
  * - Launch Playwright form inspection and review mappings/missing fields
  * - Execute automated form filling + resume attachment (strictly without submitting)
+ * - Review unanswered screening questions, confirm suggested/candidate answers (draft only)
  * - Inspect filled, verified, skipped, and failed fields + resume attachment status
  * - Cancel active sessions
  */
@@ -34,6 +35,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { AutofillReviewSection } from '@/components/autofill/AutofillReviewSection'
 import {
   AutofillError,
   cancelAutofillSession,
@@ -42,9 +44,12 @@ import {
   prepareAutofillSession,
 } from '@/services/autofillService'
 import type {
+  ApplicationQuestion,
   AutofillExecutionResponse,
   AutofillPreviewResponse,
   AutofillSessionResponse,
+  ReviewSummary,
+  ReviewSummaryResponse,
 } from '@/types/autofill'
 
 interface AutofillPreparationPanelProps {
@@ -96,8 +101,13 @@ export function AutofillPreparationPanel({
   )
   const [execution, setExecution] =
     React.useState<AutofillExecutionResponse | null>(null)
+  const [reviewQuestions, setReviewQuestions] = React.useState<
+    ApplicationQuestion[] | undefined
+  >(undefined)
+  const [reviewSummary, setReviewSummary] =
+    React.useState<ReviewSummary | null>(null)
   const [activeTab, setActiveTab] = React.useState<
-    'mappings' | 'fields' | 'execution'
+    'mappings' | 'fields' | 'execution' | 'questions'
   >('mappings')
   const [preparing, setPreparing] = React.useState(false)
   const [inspecting, setInspecting] = React.useState(false)
@@ -141,6 +151,8 @@ export function AutofillPreparationPanel({
         setPreview(null)
       }
       setExecution(null)
+      setReviewQuestions(prepared.questions)
+      setReviewSummary(prepared.review_summary ?? null)
       setActiveTab('mappings')
     } catch (err: unknown) {
       const msg =
@@ -162,6 +174,8 @@ export function AutofillPreparationPanel({
       const result = await inspectAutofillSession(session.id)
       setPreview(result)
       setExecution(null)
+      setReviewQuestions(undefined)
+      setReviewSummary(null)
       setActiveTab('mappings')
       setSession((prev) =>
         prev ? { ...prev, status: result.status } : prev
@@ -212,6 +226,8 @@ export function AutofillPreparationPanel({
       setSession(cancelled)
       setPreview(null)
       setExecution(null)
+      setReviewQuestions(undefined)
+      setReviewSummary(null)
     } catch (err: unknown) {
       const msg =
         err instanceof AutofillError || err instanceof Error
@@ -221,6 +237,22 @@ export function AutofillPreparationPanel({
     } finally {
       setCancelling(false)
     }
+  }
+
+  const handleReviewUpdated = (review: ReviewSummaryResponse) => {
+    setReviewQuestions(review.questions)
+    setReviewSummary(review.summary)
+    setSession((prev) =>
+      prev
+        ? {
+            ...prev,
+            status: review.status,
+            reviewed_at: review.reviewed_at,
+            review_summary: review.summary,
+            questions: review.questions,
+          }
+        : prev
+    )
   }
 
   const filledAndVerifiedFields =
@@ -695,6 +727,21 @@ export function AutofillPreparationPanel({
                       >
                         Detected Form Fields ({preview.detected_fields.length})
                       </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={
+                          activeTab === 'questions' ? 'default' : 'ghost'
+                        }
+                        onClick={() => setActiveTab('questions')}
+                        className="h-7 text-xs"
+                        data-testid="tab-questions-review"
+                      >
+                        Questions & Review
+                        {reviewSummary
+                          ? ` (${reviewSummary.answered_count}/${reviewSummary.total_questions})`
+                          : ''}
+                      </Button>
                     </div>
 
                     {activeTab === 'execution' && execution && (
@@ -907,6 +954,16 @@ export function AutofillPreparationPanel({
                           </div>
                         ))}
                       </div>
+                    )}
+
+                    {activeTab === 'questions' && session && (
+                      <AutofillReviewSection
+                        sessionId={session.id}
+                        sessionStatus={session.status}
+                        initialQuestions={reviewQuestions}
+                        initialSummary={reviewSummary}
+                        onReviewUpdated={handleReviewUpdated}
+                      />
                     )}
                   </div>
                 )}

@@ -1,7 +1,8 @@
 """
-External Application Autofill API Endpoints for Phase 27 (Phases 27.2, 27.3 & 27.4).
+External Application Autofill API Endpoints for Phase 27 (Phases 27.2, 27.3, 27.4 & 27.5).
 Provides authenticated endpoints to prepare, inspect, execute form filling (without submission),
-retrieve execution telemetry, and cancel autofill sessions.
+collect missing screening answers & candidate review drafts, retrieve execution telemetry,
+and cancel autofill sessions.
 """
 
 from __future__ import annotations
@@ -16,19 +17,26 @@ from app.api.deps import get_current_active_user
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.autofill import (
+    ApplicationQuestionsResponse,
     AutofillExecuteRequest,
     AutofillExecutionResponse,
     AutofillPrepareRequest,
     AutofillPreviewResponse,
     AutofillSessionResponse,
+    ConfirmAnswersRequest,
     DetectedFieldsResponse,
     ExecutionFieldResultsResponse,
     ExecutionSummaryResponse,
     FieldMappingsResponse,
     MissingFieldsResponse,
+    ReviewSummaryResponse,
+    SaveAnswersRequest,
+    SuggestedAnswersResponse,
+    UpdateSingleAnswerRequest,
 )
 from app.services.autofill import (
     AccessRestrictedError,
+    AnswerValidationError,
     AutofillDisabledError,
     AutofillSessionNotFoundError,
     AutofillStateError,
@@ -40,6 +48,7 @@ from app.services.autofill import (
     ProhibitedDestinationError,
     ResumeNotFoundError,
     UnsupportedProviderError,
+    build_application_questions_response,
     build_autofill_execution_response,
     build_autofill_preview_response,
     build_detected_fields_response,
@@ -47,11 +56,17 @@ from app.services.autofill import (
     build_execution_summary_response,
     build_field_mappings_response,
     build_missing_fields_response,
+    build_review_summary_response,
+    build_suggested_answers_response,
     cancel_autofill_session,
+    confirm_session_answers,
     execute_autofill_session,
     get_autofill_session_by_id,
+    get_session_questions,
     inspect_autofill_session,
     prepare_autofill_session,
+    save_session_answers,
+    update_single_session_answer,
 )
 
 router = APIRouter()
@@ -363,6 +378,168 @@ async def get_autofill_preview(
     try:
         session = await get_autofill_session_by_id(db, session_id, current_user)
         return build_autofill_preview_response(session)
+    except AutofillSessionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=exc.message,
+        ) from exc
+
+
+@router.get(
+    "/{session_id}/questions",
+    response_model=ApplicationQuestionsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve detected application and screening questions for candidate review",
+)
+async def get_questions(
+    session_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ApplicationQuestionsResponse:
+    try:
+        session = await get_session_questions(db, session_id, current_user)
+        return build_application_questions_response(session)
+    except AutofillSessionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=exc.message,
+        ) from exc
+
+
+@router.get(
+    "/{session_id}/suggested-answers",
+    response_model=SuggestedAnswersResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve verified candidate-profile answer suggestions for application questions",
+)
+async def get_suggested_answers(
+    session_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> SuggestedAnswersResponse:
+    try:
+        session = await get_session_questions(db, session_id, current_user)
+        return build_suggested_answers_response(session)
+    except AutofillSessionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=exc.message,
+        ) from exc
+
+
+@router.post(
+    "/{session_id}/answers",
+    response_model=ReviewSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Validate and save candidate-provided application answers as a draft",
+)
+async def save_answers(
+    session_id: uuid.UUID,
+    payload: SaveAnswersRequest,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ReviewSummaryResponse:
+    try:
+        session = await save_session_answers(db, session_id, current_user, payload)
+        return build_review_summary_response(session)
+    except AutofillSessionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=exc.message,
+        ) from exc
+    except AutofillStateError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=exc.message,
+        ) from exc
+    except AnswerValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.message,
+        ) from exc
+
+
+@router.post(
+    "/{session_id}/answers/confirm",
+    response_model=ReviewSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Confirm reviewed application answers without submitting the external application",
+)
+async def confirm_answers(
+    session_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    payload: Annotated[ConfirmAnswersRequest | None, Body()] = None,
+) -> ReviewSummaryResponse:
+    try:
+        session = await confirm_session_answers(db, session_id, current_user, payload)
+        return build_review_summary_response(session)
+    except AutofillSessionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=exc.message,
+        ) from exc
+    except AutofillStateError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=exc.message,
+        ) from exc
+    except AnswerValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.message,
+        ) from exc
+
+
+@router.put(
+    "/{session_id}/answers/{field_key}",
+    response_model=ReviewSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Validate and update a single candidate application answer",
+)
+async def update_answer(
+    session_id: uuid.UUID,
+    field_key: str,
+    payload: UpdateSingleAnswerRequest,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ReviewSummaryResponse:
+    try:
+        session = await update_single_session_answer(
+            db, session_id, field_key, current_user, payload
+        )
+        return build_review_summary_response(session)
+    except AutofillSessionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=exc.message,
+        ) from exc
+    except AutofillStateError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=exc.message,
+        ) from exc
+    except AnswerValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.message,
+        ) from exc
+
+
+@router.get(
+    "/{session_id}/review",
+    response_model=ReviewSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve complete candidate review summary and saved draft answers",
+)
+async def get_review_summary(
+    session_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ReviewSummaryResponse:
+    try:
+        session = await get_session_questions(db, session_id, current_user)
+        return build_review_summary_response(session)
     except AutofillSessionNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

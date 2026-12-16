@@ -918,7 +918,15 @@ async def execute_form_fill(
                 except Exception:
                     pass
 
-                if field_obj.field_type in ("text", "email", "tel", "url", "number", "textarea"):
+                if field_obj.field_type in (
+                    "text",
+                    "email",
+                    "tel",
+                    "url",
+                    "number",
+                    "date",
+                    "textarea",
+                ):
                     res = await _fill_text_like_field(
                         locator,
                         field_obj,

@@ -1,5 +1,5 @@
 /**
- * TypeScript interfaces for Phase 27 External Application Autofill (Phases 27.2 & 27.3).
+ * TypeScript interfaces for Phase 27 External Application Autofill (Phases 27.2 - 27.5).
  * Mirrors backend schemas from app/schemas/autofill.py.
  */
 
@@ -97,6 +97,9 @@ export interface AutofillSessionResponse {
   missing_required_fields?: MissingFieldItem[]
   uncertain_mappings?: FieldMappingItem[]
   preview?: AutofillPreviewSummary | null
+  reviewed_at?: string | null
+  review_summary?: ReviewSummary | null
+  questions?: ApplicationQuestion[]
 }
 
 export interface AutofillPreviewResponse {
@@ -230,4 +233,133 @@ export interface ExecutionSummaryResponse {
   resume_attachment: ResumeAttachmentResult
   submitted: boolean
   notice: string
+}
+
+export type QuestionType =
+  | 'text'
+  | 'long_answer'
+  | 'yes_no'
+  | 'single_choice'
+  | 'multiple_choice'
+  | 'numeric'
+  | 'date'
+
+export type QuestionCategory =
+  | 'candidate_profile_information'
+  | 'education'
+  | 'work_experience'
+  | 'technical_skills'
+  | 'behavioral_questions'
+  | 'motivation_and_company_interest'
+  | 'salary_and_compensation'
+  | 'availability_and_notice_period'
+  | 'work_authorization'
+  | 'relocation'
+  | 'other_job_specific_questions'
+
+export interface UnansweredRequiredQuestion {
+  field_key: string
+  question_text: string
+  question_type: string
+  question_category: string
+}
+
+export interface ApplicationQuestion {
+  field_key: string
+  question_text: string
+  field_type: string
+  question_type: QuestionType | string
+  question_category: QuestionCategory | string
+  required: boolean
+  description?: string | null
+  placeholder?: string | null
+  options: FieldOption[]
+  mapping_status: string
+  candidate_source?: string | null
+  suggested_answer?: unknown
+  suggestion_source: 'candidate_profile' | 'resume' | 'none' | string
+  is_ai_generated: boolean
+  is_uncertain: boolean
+  suggestion_reason?: string | null
+  answer?: unknown
+  answer_source: 'candidate_provided' | 'profile_suggested' | 'none' | string
+  confirmed: boolean
+  updated_at?: string | null
+}
+
+export interface ReviewSummary {
+  total_questions: number
+  required_questions_count: number
+  answered_count: number
+  confirmed_count: number
+  unanswered_required_count: number
+  unanswered_required_questions: UnansweredRequiredQuestion[]
+  all_required_answered: boolean
+  all_required_confirmed: boolean
+  ready_for_confirmation: boolean
+  submitted: boolean
+}
+
+export interface ApplicationQuestionsResponse {
+  session_id: string
+  status: string
+  questions: ApplicationQuestion[]
+  summary: ReviewSummary
+}
+
+export interface SuggestedAnswerItem {
+  field_key: string
+  question_text: string
+  question_type: string
+  question_category: string
+  required: boolean
+  suggested_answer?: unknown
+  suggestion_source: string
+  is_ai_generated: boolean
+  is_uncertain: boolean
+  suggestion_reason?: string | null
+  options: FieldOption[]
+}
+
+export interface SuggestedAnswersResponse {
+  session_id: string
+  status: string
+  suggestions: SuggestedAnswerItem[]
+  total_suggested: number
+  uncertain_count: number
+}
+
+export interface AnswerSubmissionItem {
+  field_key: string
+  answer?: unknown
+  confirmed?: boolean | null
+}
+
+export interface SaveAnswersRequest {
+  answers: AnswerSubmissionItem[]
+  confirm_all_provided?: boolean
+}
+
+export interface UpdateSingleAnswerRequest {
+  answer?: unknown
+  confirmed?: boolean | null
+}
+
+export interface ConfirmAnswersRequest {
+  field_keys?: string[] | null
+  confirm_all_answered?: boolean
+}
+
+export interface ReviewSummaryResponse {
+  session_id: string
+  opportunity_id: string
+  ats_provider: string
+  target_url: string
+  status: string
+  reviewed_at?: string | null
+  draft_saved: boolean
+  submitted: boolean
+  notice: string
+  summary: ReviewSummary
+  questions: ApplicationQuestion[]
 }

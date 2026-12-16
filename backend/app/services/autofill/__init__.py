@@ -13,6 +13,7 @@ from app.services.autofill.browser_manager import (
 )
 from app.services.autofill.exceptions import (
     AccessRestrictedError,
+    AnswerValidationError,
     AutofillDisabledError,
     AutofillError,
     AutofillSessionNotFoundError,
@@ -58,7 +59,19 @@ from app.services.autofill.provider_detector import (
     ProviderDetectionResult,
     detect_ats_provider,
 )
+from app.services.autofill.question_service import (
+    ApplicationQuestion,
+    QuestionCategory,
+    QuestionType,
+    classify_question_category,
+    compute_review_status,
+    detect_question_type,
+    extract_application_questions,
+    is_answer_present,
+    validate_and_normalize_answer,
+)
 from app.services.autofill.session_service import (
+    build_application_questions_response,
     build_autofill_execution_response,
     build_autofill_preview_response,
     build_detected_fields_response,
@@ -66,11 +79,17 @@ from app.services.autofill.session_service import (
     build_execution_summary_response,
     build_field_mappings_response,
     build_missing_fields_response,
+    build_review_summary_response,
+    build_suggested_answers_response,
     cancel_autofill_session,
+    confirm_session_answers,
     execute_autofill_session,
     get_autofill_session_by_id,
+    get_session_questions,
     inspect_autofill_session,
     prepare_autofill_session,
+    save_session_answers,
+    update_single_session_answer,
 )
 from app.services.autofill.url_validator import (
     is_prohibited_ip,
@@ -80,6 +99,7 @@ from app.services.autofill.url_validator import (
 
 __all__ = [
     "AccessRestrictedError",
+    "AnswerValidationError",
     "AutofillError",
     "AutofillDisabledError",
     "AutofillStateError",
@@ -122,12 +142,25 @@ __all__ = [
     "validate_external_application_url",
     "ProviderDetectionResult",
     "detect_ats_provider",
+    "ApplicationQuestion",
+    "QuestionCategory",
+    "QuestionType",
+    "classify_question_category",
+    "compute_review_status",
+    "detect_question_type",
+    "extract_application_questions",
+    "is_answer_present",
+    "validate_and_normalize_answer",
     "derive_names",
     "build_normalized_autofill_payload",
     "prepare_autofill_session",
     "inspect_autofill_session",
     "execute_autofill_session",
     "get_autofill_session_by_id",
+    "get_session_questions",
+    "save_session_answers",
+    "update_single_session_answer",
+    "confirm_session_answers",
     "cancel_autofill_session",
     "build_detected_fields_response",
     "build_field_mappings_response",
@@ -136,4 +169,7 @@ __all__ = [
     "build_autofill_execution_response",
     "build_execution_field_results_response",
     "build_execution_summary_response",
+    "build_application_questions_response",
+    "build_suggested_answers_response",
+    "build_review_summary_response",
 ]

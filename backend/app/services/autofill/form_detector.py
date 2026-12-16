@@ -25,6 +25,7 @@ _SUPPORTED_FIELD_TYPES = frozenset(
         "tel",
         "url",
         "number",
+        "date",
         "textarea",
         "select",
         "radio",
@@ -399,7 +400,7 @@ def extract_fields_from_raw_dom(
 
         if raw_type not in _SUPPORTED_FIELD_TYPES:
             # Map common text-like HTML5 input types cleanly
-            if raw_type in ("search", "date", "month"):
+            if raw_type in ("search", "month"):
                 raw_type = "text"
             else:
                 continue
