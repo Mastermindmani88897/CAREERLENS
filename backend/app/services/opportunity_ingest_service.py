@@ -28,8 +28,12 @@ from app.services.opportunity_normalizer import (
     parse_flexible_datetime,
     parse_location_string,
     sanitize_text,
+    strip_html_tags,
 )
-from app.services.opportunity_skill_normalizer import normalize_opportunity_skills
+from app.services.opportunity_skill_normalizer import (
+    extract_skills_from_text,
+    normalize_opportunity_skills,
+)
 
 logger = get_logger("opportunity_ingest")
 
@@ -211,7 +215,7 @@ async def ingest_raw_records(
                 )
                 continue
 
-            clean_desc = sanitize_text(raw.description, allow_multiline=True)
+            clean_desc = sanitize_text(strip_html_tags(raw.description), allow_multiline=True)
             if not clean_desc:
                 errors.append(
                     {"row": row_num, "error": "Description is required and cannot be empty."}
@@ -261,10 +265,16 @@ async def ingest_raw_records(
                 errors.append({"row": row_num, "error": f"Invalid URL scheme: '{raw_url}'."})
                 continue
 
-            # Skills normalization
+            # Skills normalization (fallback to deterministic text extraction when untagged)
             req_skills_list, pref_skills_list, skill_tuples = normalize_opportunity_skills(
                 raw.required_skills, raw.preferred_skills
             )
+            if not req_skills_list:
+                extracted_req = extract_skills_from_text(f"{clean_title}\n{clean_desc}")
+                if extracted_req:
+                    req_skills_list, pref_skills_list, skill_tuples = normalize_opportunity_skills(
+                        extracted_req, pref_skills_list
+                    )
 
             # Active status
             is_active = True

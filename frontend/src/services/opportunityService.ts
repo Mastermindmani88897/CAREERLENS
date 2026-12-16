@@ -111,3 +111,41 @@ export async function getOpportunityById(id: string): Promise<OpportunityDetail>
 
   return response.json()
 }
+
+export interface OpportunitySyncSummary {
+  synced_sources: string[]
+  created: number
+  skipped: number
+  errors: number
+}
+
+/**
+ * Trigger checkpoint-guarded live connector sync (requires authentication).
+ */
+export async function syncLiveOpportunities(
+  force = false,
+  token?: string
+): Promise<OpportunitySyncSummary> {
+  const authToken = token || localStorage.getItem('access_token')
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  }
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`
+  }
+
+  const endpoint = force
+    ? '/api/v1/opportunities/sync?force=true'
+    : '/api/v1/opportunities/sync'
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+  })
+
+  if (!response.ok) {
+    const errorMsg = await parseErrorMessage(response)
+    throw new Error(errorMsg)
+  }
+
+  return response.json()
+}

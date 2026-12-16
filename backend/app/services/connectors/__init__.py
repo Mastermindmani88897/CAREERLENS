@@ -41,6 +41,7 @@ from app.services.connectors.orchestrator import ConnectorOrchestrator, get_all_
 from app.services.connectors.remoteok import RemoteOKConnector
 from app.services.connectors.remotive import RemotiveConnector
 from app.services.connectors.scheduler import ConnectorScheduler, get_connector_scheduler
+from app.services.connectors.techsnap_hackathons import TechsnapHackathonsConnector
 from app.services.connectors.usajobs import USAJOBSConnector
 
 __all__ = [
@@ -67,4 +68,5 @@ __all__ = [
     "USAJOBSConnector",
     "LeverConnector",
     "RemoteOKConnector",
+    "TechsnapHackathonsConnector",
 ]

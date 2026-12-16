@@ -87,7 +87,7 @@ export function OpportunityCard({ opportunity }: OpportunityCardProps) {
           <div>
             <div className="flex items-center gap-2 mb-1.5 flex-wrap">
               <Badge variant={typeBadgeVariant} className="capitalize">
-                {opportunity.opportunity_type}
+                {opportunity.opportunity_type.replace('_', ' ')}
               </Badge>
               <Badge variant="outline" className="capitalize">
                 {opportunity.work_mode}

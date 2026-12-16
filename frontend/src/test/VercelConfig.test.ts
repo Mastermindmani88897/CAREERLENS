@@ -27,16 +27,16 @@ describe('Vercel Deployment Configuration', () => {
 
     expect(rewrites).toEqual([
       {
-        source: '/api/:path*',
-        destination: 'https://careerlens-backend-mxpy.onrender.com/api/:path*',
-      },
-      {
-        source: '/health/:path*',
-        destination: 'https://careerlens-backend-mxpy.onrender.com/health/:path*',
+        source: '/api/(.*)',
+        destination: 'https://careerlens-backend-mxpy.onrender.com/api/$1',
       },
       {
         source: '/health',
         destination: 'https://careerlens-backend-mxpy.onrender.com/health',
+      },
+      {
+        source: '/health/(.*)',
+        destination: 'https://careerlens-backend-mxpy.onrender.com/health/$1',
       },
       {
         source: '/((?!api/|health$|health/).*)',

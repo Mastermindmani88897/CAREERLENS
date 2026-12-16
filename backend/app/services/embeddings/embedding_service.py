@@ -11,6 +11,7 @@ import logging
 import threading
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sqlalchemy import select
@@ -21,6 +22,7 @@ from app.core.config import settings
 from app.models.candidate import CandidateProfile
 from app.models.opportunity import Opportunity
 from app.services.embeddings.base import BaseEmbeddingProvider
+from app.services.embeddings.lightweight_provider import LightweightHashingEmbeddingProvider
 from app.services.embeddings.local_provider import LocalSentenceTransformersProvider
 from app.services.embeddings.text_normalizer import (
     build_candidate_embedding_text,
@@ -42,6 +44,54 @@ logger = logging.getLogger(__name__)
 # Global singleton provider instance with thread-safe lazy initialization
 _provider_instance: BaseEmbeddingProvider | None = None
 _provider_lock = threading.Lock()
+_LOW_MEMORY_THRESHOLD_BYTES = 640 * 1024 * 1024  # 640 MiB
+
+
+def detect_container_memory_limit_bytes() -> int | None:
+    """
+    Return the Linux cgroup memory limit in bytes when running in a bounded container,
+    or None if running without a tight container limit.
+    """
+    for path_str in (
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ):
+        try:
+            raw = Path(path_str).read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if not raw or raw == "max":
+            continue
+        try:
+            limit = int(raw)
+        except ValueError:
+            continue
+        # Ignore kernel sentinel "unlimited" values (typically >= 2^60)
+        if 0 < limit < (1 << 50):
+            return limit
+    return None
+
+
+def _select_embedding_provider() -> BaseEmbeddingProvider:
+    """Choose the safe embedding provider for the configured runtime and memory budget."""
+    provider_mode = (settings.EMBEDDING_PROVIDER or "local").strip().lower()
+    if provider_mode in ("lightweight", "hash", "hashing"):
+        return LightweightHashingEmbeddingProvider(dimension=settings.EMBEDDING_DIMENSION)
+
+    mem_limit = detect_container_memory_limit_bytes()
+    if mem_limit is not None and mem_limit <= _LOW_MEMORY_THRESHOLD_BYTES:
+        logger.warning(
+            "Container memory limit (%.1f MB) is below %.1f MB; using lightweight "
+            "deterministic hashing embeddings to prevent out-of-memory termination.",
+            mem_limit / (1024 * 1024),
+            _LOW_MEMORY_THRESHOLD_BYTES / (1024 * 1024),
+        )
+        return LightweightHashingEmbeddingProvider(dimension=settings.EMBEDDING_DIMENSION)
+
+    return LocalSentenceTransformersProvider(
+        model_name=settings.EMBEDDING_MODEL,
+        dimension=settings.EMBEDDING_DIMENSION,
+    )
 
 
 def get_embedding_provider() -> BaseEmbeddingProvider:
@@ -50,17 +100,7 @@ def get_embedding_provider() -> BaseEmbeddingProvider:
     if _provider_instance is None:
         with _provider_lock:
             if _provider_instance is None:
-                if settings.EMBEDDING_PROVIDER == "local":
-                    _provider_instance = LocalSentenceTransformersProvider(
-                        model_name=settings.EMBEDDING_MODEL,
-                        dimension=settings.EMBEDDING_DIMENSION,
-                    )
-                else:
-                    # Fallback to local provider if unspecified
-                    _provider_instance = LocalSentenceTransformersProvider(
-                        model_name=settings.EMBEDDING_MODEL,
-                        dimension=settings.EMBEDDING_DIMENSION,
-                    )
+                _provider_instance = _select_embedding_provider()
     return _provider_instance
 
 

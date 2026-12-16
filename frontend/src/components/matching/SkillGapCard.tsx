@@ -3,7 +3,7 @@
  * Visualizes matched vs missing required skills, and matched vs missing preferred skills.
  */
 
-import { Check, CheckCircle2, FileQuestion, X, XCircle } from 'lucide-react'
+import { Check, CheckCircle2, FileQuestion, Lightbulb, Sparkles, X, XCircle } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import type { SkillGap } from '@/types/matching'
 
@@ -18,13 +18,17 @@ export function SkillGapCard({ skillGap, className = '' }: SkillGapCardProps) {
     missing_required_skills = [],
     matched_preferred_skills = [],
     missing_preferred_skills = [],
+    partially_matching_skills = [],
+    recommended_learning_priorities = [],
+    skill_gap_summary = '',
   } = skillGap
 
   const hasAnySkills =
     matched_required_skills.length > 0 ||
     missing_required_skills.length > 0 ||
     matched_preferred_skills.length > 0 ||
-    missing_preferred_skills.length > 0
+    missing_preferred_skills.length > 0 ||
+    partially_matching_skills.length > 0
 
   return (
     <div className={`space-y-4 rounded-xl border border-border bg-card p-5 ${className}`}>
@@ -32,7 +36,8 @@ export function SkillGapCard({ skillGap, className = '' }: SkillGapCardProps) {
         <div>
           <h3 className="text-base font-bold text-foreground">Skill Gap Analysis</h3>
           <p className="text-xs text-muted-foreground">
-            Comparison of your verified skills against opportunity requirements.
+            {skill_gap_summary ||
+              'Comparison of your verified skills against opportunity requirements.'}
           </p>
         </div>
       </div>
@@ -132,6 +137,42 @@ export function SkillGapCard({ skillGap, className = '' }: SkillGapCardProps) {
                   </div>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Partially Matching Related Skills */}
+          {partially_matching_skills.length > 0 && (
+            <div className="pt-3 border-t border-border/50">
+              <div className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-400 mb-2">
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Partially Matching Related Skills ({partially_matching_skills.length})</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {partially_matching_skills.map((entry) => (
+                  <Badge
+                    key={`partial-${entry}`}
+                    variant="outline"
+                    className="bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/30 text-[11px]"
+                  >
+                    {entry}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Recommended Learning Priorities */}
+          {recommended_learning_priorities.length > 0 && (
+            <div className="pt-3 border-t border-border/50">
+              <div className="flex items-center gap-1.5 font-semibold text-primary mb-2">
+                <Lightbulb className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Recommended Learning Priorities</span>
+              </div>
+              <ul className="space-y-1 text-[11px] text-muted-foreground list-disc pl-4">
+                {recommended_learning_priorities.map((priority) => (
+                  <li key={`priority-${priority}`}>{priority}</li>
+                ))}
+              </ul>
             </div>
           )}
         </div>

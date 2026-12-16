@@ -25,6 +25,7 @@ from app.core.cache import (
     make_opportunity_detail_key,
     make_opportunity_list_key,
 )
+from app.core.config import settings
 from app.core.logging import get_logger
 from app.db.session import get_db
 from app.models.enums import EmploymentType, OpportunityType, WorkMode
@@ -154,6 +155,55 @@ async def ingest_opportunities(
     )
 
 
+@router.post(
+    "/sync",
+    status_code=status.HTTP_200_OK,
+    summary="Trigger checkpoint-guarded live opportunity sync across configured connectors",
+)
+async def sync_live_opportunities(
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    force: bool = Query(
+        False,
+        description="Run configured public connectors even if refresh interval has not elapsed",
+    ),
+) -> dict[str, object]:
+    """
+    Trigger a checkpoint-locked sync of configured public opportunity connectors
+    (jobs, internships, hackathons, and coding contests) for authenticated users.
+    """
+    from app.services.connectors.orchestrator import sync_configured_connectors
+
+    summaries = await sync_configured_connectors(db, force=force, only_if_empty=False)
+    created_total = sum(s.ingest_result_created for s in summaries)
+    if created_total > 0:
+        await cache.invalidate_prefix("opp:list")
+        await cache.invalidate_prefix("recom:")
+
+    return {
+        "synced_sources": [s.source for s in summaries],
+        "created": created_total,
+        "skipped": sum(s.ingest_result_skipped for s in summaries),
+        "errors": sum(1 for s in summaries if s.status.value == "failed"),
+        "details": [
+            {
+                "source": s.source,
+                "status": s.status.value,
+                "fetched": s.records_fetched,
+                "created": s.ingest_result_created,
+                "skipped": s.ingest_result_skipped,
+                "error_message": s.error_message,
+            }
+            for s in summaries
+        ],
+    }
+
+
+@router.get(
+    "",
+    response_model=OpportunityListResponse,
+    include_in_schema=False,
+)
 @router.get(
     "/",
     response_model=OpportunityListResponse,
@@ -209,8 +259,17 @@ async def list_opportunities(
     }
     cache_key = make_opportunity_list_key(cache_params)
     cached_response = await cache.get(cache_key)
-    if cached_response is not None:
+    if cached_response is not None and cached_response.total > 0:
         return cached_response
+
+    # Auto-seed from configured public connectors if production/dev database is empty
+    if settings.ENVIRONMENT.lower() != "test":
+        from app.services.connectors.orchestrator import sync_configured_connectors
+
+        sync_summaries = await sync_configured_connectors(db, only_if_empty=True)
+        if any(s.ingest_result_created > 0 for s in sync_summaries):
+            await cache.invalidate_prefix("opp:list")
+            await cache.invalidate_prefix("recom:")
 
     # 1. Base filter: Public discovery is strictly limited to active opportunities
     base_filter = [Opportunity.is_active.is_(True)]

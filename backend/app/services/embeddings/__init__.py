@@ -5,6 +5,7 @@ Exports core interfaces, providers, normalizers, and service facade functions.
 
 from app.services.embeddings.base import BaseEmbeddingProvider
 from app.services.embeddings.embedding_service import (
+    detect_container_memory_limit_bytes,
     embed_batch_async,
     embed_text_async,
     generate_candidate_profile_embedding,
@@ -15,6 +16,7 @@ from app.services.embeddings.embedding_service import (
     is_opportunity_embedding_stale,
     set_embedding_provider,
 )
+from app.services.embeddings.lightweight_provider import LightweightHashingEmbeddingProvider
 from app.services.embeddings.local_provider import LocalSentenceTransformersProvider
 from app.services.embeddings.text_normalizer import (
     build_candidate_embedding_text,
@@ -24,7 +26,9 @@ from app.services.embeddings.text_normalizer import (
 
 __all__ = [
     "BaseEmbeddingProvider",
+    "LightweightHashingEmbeddingProvider",
     "LocalSentenceTransformersProvider",
+    "detect_container_memory_limit_bytes",
     "normalize_whitespace",
     "build_opportunity_embedding_text",
     "build_candidate_embedding_text",

@@ -44,6 +44,7 @@ export function RecommendationFilters({
           { label: 'Jobs', value: 'job' },
           { label: 'Internships', value: 'internship' },
           { label: 'Hackathons', value: 'hackathon' },
+          { label: 'Coding Contests', value: 'coding_contest' },
         ].map((item) => {
           const isSelected = (filters.opportunity_type || '') === item.value
           return (

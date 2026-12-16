@@ -44,6 +44,7 @@ import {
   listMatches,
   triggerMatch,
 } from '@/services/matchingService'
+import { syncLiveOpportunities } from '@/services/opportunityService'
 import { getRecommendations, RecommendationError } from '@/services/recommendationService'
 import type {
   EligibilityStatus,
@@ -64,6 +65,8 @@ export function RecommendationsPage() {
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(0)
   const [loading, setLoading] = React.useState(true)
+  const [syncing, setSyncing] = React.useState(false)
+  const [syncNotice, setSyncNotice] = React.useState<string | null>(null)
   const [errorStatus, setErrorStatus] = React.useState<number | null>(null)
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
 
@@ -200,6 +203,24 @@ export function RecommendationsPage() {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
+  const handleSyncOpportunities = async () => {
+    setSyncing(true)
+    setSyncNotice(null)
+    try {
+      const summary = await syncLiveOpportunities(true)
+      setSyncNotice(
+        `Synced ${summary.synced_sources.length} sources (${summary.created} new, ${summary.skipped} existing).`
+      )
+      await fetchRecommendations(filters)
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to sync external opportunities.'
+      setSyncNotice(msg)
+    } finally {
+      setSyncing(false)
+    }
+  }
+
   // Trigger batch evaluation for visible recommendations
   const handleBatchEvaluate = async () => {
     if (items.length === 0) return
@@ -278,10 +299,20 @@ export function RecommendationsPage() {
 
         <div className="flex items-center gap-2 self-start md:self-auto shrink-0 flex-wrap">
           <Button
+            variant="secondary"
+            size="sm"
+            onClick={handleSyncOpportunities}
+            disabled={syncing || loading}
+            className="flex items-center gap-1.5"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            {syncing ? 'Syncing Sources...' : 'Sync Live Opportunities'}
+          </Button>
+          <Button
             variant="outline"
             size="sm"
             onClick={() => fetchRecommendations(filters)}
-            disabled={loading}
+            disabled={loading || syncing}
             className="flex items-center gap-1.5"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -295,6 +326,15 @@ export function RecommendationsPage() {
           </Link>
         </div>
       </div>
+
+      {syncNotice && (
+        <div
+          role="status"
+          className="rounded-lg border border-primary/25 bg-primary/5 px-4 py-2.5 text-xs text-foreground"
+        >
+          {syncNotice}
+        </div>
+      )}
 
       {/* Ranking Aid Mandatory Disclaimer */}
       <div

@@ -20,6 +20,11 @@ router = APIRouter()
 
 
 @router.get(
+    "",
+    response_model=RecommendationListResponse,
+    include_in_schema=False,
+)
+@router.get(
     "/",
     response_model=RecommendationListResponse,
     summary="Retrieve semantically ranked opportunity recommendations for current user",

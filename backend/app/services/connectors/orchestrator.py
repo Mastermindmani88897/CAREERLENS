@@ -18,12 +18,15 @@ Design:
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Sequence
 
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import get_logger
+from app.models.opportunity import Opportunity
 from app.services.connectors.base import (
     BaseOpportunityConnector,
     ConnectorRunSummary,
@@ -217,7 +220,7 @@ class ConnectorOrchestrator:
 
 
 def get_all_connectors() -> list[BaseOpportunityConnector]:
-    """Instantiate and return all registered connectors across Wave 1 and Wave 2."""
+    """Instantiate and return all registered connectors across Wave 1, Wave 2, and Hackathons."""
     from app.services.connectors.adzuna import AdzunaConnector
     from app.services.connectors.arbeitnow import ArbeitnowConnector
     from app.services.connectors.codeforces import CodeforcesConnector
@@ -225,6 +228,7 @@ def get_all_connectors() -> list[BaseOpportunityConnector]:
     from app.services.connectors.lever import LeverConnector
     from app.services.connectors.remoteok import RemoteOKConnector
     from app.services.connectors.remotive import RemotiveConnector
+    from app.services.connectors.techsnap_hackathons import TechsnapHackathonsConnector
     from app.services.connectors.usajobs import USAJOBSConnector
 
     return [
@@ -236,4 +240,81 @@ def get_all_connectors() -> list[BaseOpportunityConnector]:
         USAJOBSConnector(),
         LeverConnector(),
         RemoteOKConnector(),
+        TechsnapHackathonsConnector(),
     ]
+
+
+async def sync_configured_connectors(
+    db: AsyncSession,
+    *,
+    force: bool = False,
+    only_if_empty: bool = False,
+    per_connector_timeout: float = 15.0,
+) -> list[ConnectorRunSummary]:
+    """
+    Synchronize configured connectors safely using database checkpoint locks.
+
+    - Skips connectors requiring unconfigured API keys/tokens cleanly.
+    - When `only_if_empty=True`, returns immediately if active opportunities already exist.
+    - Respects `is_connector_due` unless `force=True`.
+    """
+    if only_if_empty:
+        count_stmt = select(func.count(Opportunity.id)).where(Opportunity.is_active.is_(True))
+        active_count = (await db.execute(count_stmt)).scalar() or 0
+        if active_count > 0:
+            return []
+
+    from app.services.connectors.checkpoint import (
+        ensure_connector_status_rows,
+        get_connector_sync_statuses,
+        is_connector_due,
+    )
+
+    connectors = [c for c in get_all_connectors() if c.is_configured()]
+    if not connectors:
+        return []
+
+    await ensure_connector_status_rows(db, [c.source_name for c in connectors])
+    status_rows = {row.source: row for row in await get_connector_sync_statuses(db)}
+
+    orchestrator = ConnectorOrchestrator(db)
+    summaries: list[ConnectorRunSummary] = []
+
+    for connector in connectors:
+        row = status_rows.get(connector.source_name)
+        if not force and row is not None and not is_connector_due(row):
+            continue
+        try:
+            summary = await asyncio.wait_for(
+                orchestrator.run_connector_with_checkpoint(connector),
+                timeout=per_connector_timeout,
+            )
+            summaries.append(summary)
+        except TimeoutError:
+            logger.warning(
+                "[orchestrator] On-demand sync for '%s' timed out after %.1fs",
+                connector.source_name,
+                per_connector_timeout,
+            )
+            summaries.append(
+                ConnectorRunSummary(
+                    source=connector.source_name,
+                    status=ConnectorStatus.FAILED,
+                    error_message=f"Timed out after {per_connector_timeout:.0f}s.",
+                )
+            )
+        except Exception as exc:
+            logger.warning(
+                "[orchestrator] On-demand sync for '%s' failed: %s",
+                connector.source_name,
+                type(exc).__name__,
+            )
+            summaries.append(
+                ConnectorRunSummary(
+                    source=connector.source_name,
+                    status=ConnectorStatus.FAILED,
+                    error_message=f"{type(exc).__name__}: {exc}",
+                )
+            )
+
+    return summaries

@@ -13,6 +13,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import cache, make_recommendations_key
+from app.core.config import settings
 from app.models.enums import EmploymentType, OpportunityType, WorkMode
 from app.models.opportunity import Opportunity
 from app.schemas.opportunity import OpportunityResponse
@@ -22,6 +23,7 @@ from app.schemas.recommendation import (
 )
 from app.services.embeddings import (
     generate_candidate_profile_embedding,
+    generate_opportunity_embeddings_batch,
     is_candidate_embedding_stale,
 )
 from app.services.embeddings.text_normalizer import build_candidate_embedding_text
@@ -140,8 +142,26 @@ async def get_semantic_recommendations(
     }
     cache_key = make_recommendations_key(profile.id, cache_params)
     cached_recom = await cache.get(cache_key)
-    if cached_recom is not None:
+    if cached_recom is not None and cached_recom.total > 0:
         return cached_recom
+
+    # Auto-seed from configured public connectors & backfill missing embeddings on live hosts
+    if settings.ENVIRONMENT.lower() != "test":
+        from app.services.connectors.orchestrator import sync_configured_connectors
+
+        sync_summaries = await sync_configured_connectors(db, only_if_empty=True)
+        if any(s.ingest_result_created > 0 for s in sync_summaries):
+            await cache.invalidate_prefix("opp:list")
+            await cache.invalidate_prefix("recom:")
+
+        missing_emb_stmt = (
+            select(Opportunity.id)
+            .where(Opportunity.is_active.is_(True), Opportunity.job_embedding.is_(None))
+            .limit(500)
+        )
+        missing_emb_ids = list((await db.execute(missing_emb_stmt)).scalars().all())
+        if missing_emb_ids:
+            await generate_opportunity_embeddings_batch(db, missing_emb_ids, commit=True)
 
     # 5. Construct SQL filters
     filters = [

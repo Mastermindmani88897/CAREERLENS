@@ -135,12 +135,15 @@ class MatchExplanation(BaseModel):
 
 
 class SkillGap(BaseModel):
-    """Skill gap analysis: matched and missing skills."""
+    """Skill gap analysis: matched, missing, partial matches, and learning priorities."""
 
     matched_required_skills: list[str] = Field(default_factory=list)
     missing_required_skills: list[str] = Field(default_factory=list)
     matched_preferred_skills: list[str] = Field(default_factory=list)
     missing_preferred_skills: list[str] = Field(default_factory=list)
+    partially_matching_skills: list[str] = Field(default_factory=list)
+    recommended_learning_priorities: list[str] = Field(default_factory=list)
+    skill_gap_summary: str = ""
 
 
 # ---------------------------------------------------------------------------

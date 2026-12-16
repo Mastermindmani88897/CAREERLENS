@@ -27,7 +27,7 @@ from app.services.connectors.base import ConnectorRunSummary, ConnectorStatus
 
 logger = get_logger("connectors.checkpoint")
 
-# Canonical registered source identifiers across Wave 1 and Wave 2
+# Canonical registered source identifiers across Wave 1, Wave 2, and Hackathon discovery
 ALL_REGISTERED_SOURCES: list[str] = [
     "remotive",
     "arbeitnow",
@@ -37,6 +37,7 @@ ALL_REGISTERED_SOURCES: list[str] = [
     "usajobs",
     "lever",
     "remoteok",
+    "techsnap_hackathons",
 ]
 
 # Regex patterns for redacting sensitive credentials and auth tokens from error summaries

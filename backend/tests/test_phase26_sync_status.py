@@ -533,7 +533,7 @@ class TestConnectorApiEndpoints:
         data = response.json()
         assert "connectors" in data
         assert "total_connectors" in data
-        assert data["total_connectors"] == 8
+        assert data["total_connectors"] == len(ALL_REGISTERED_SOURCES)
 
         sources = {item["source"] for item in data["connectors"]}
         assert "remotive" in sources

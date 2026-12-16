@@ -4,6 +4,7 @@ Normalizes text, URLs, dates, salaries, enums, locations, and organizations
 while preserving clean display capitalization.
 """
 
+import html
 import re
 from datetime import UTC, date, datetime, time
 from typing import Any
@@ -19,6 +20,12 @@ from app.models.enums import (
 
 # Control characters excluding standard newline and tab
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_HTML_TAG_DETECT_RE = re.compile(
+    r"<(?:p|br|div|ul|ol|li|h[1-6]|strong|em|b|i|a|span)\b[^>]*>", re.I
+)
+_HTML_SCRIPT_STYLE_RE = re.compile(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>", re.I | re.S)
+_HTML_BLOCK_BREAK_RE = re.compile(r"</?(?:p|br|div|li|h[1-6]|tr)\b[^>]*>", re.I)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
 _TRACKING_PARAMS = {
     "utm_source",
     "utm_medium",
@@ -31,6 +38,22 @@ _TRACKING_PARAMS = {
     "mc_eid",
     "src",
 }
+
+
+def strip_html_tags(text: str | None) -> str:
+    """
+    Convert HTML-formatted opportunity descriptions into readable plain text.
+    Only transforms strings when HTML markup is detected; never executes or renders HTML.
+    """
+    if not text:
+        return ""
+    if not _HTML_TAG_DETECT_RE.search(text):
+        return text
+    cleaned = _HTML_SCRIPT_STYLE_RE.sub(" ", text)
+    cleaned = _HTML_BLOCK_BREAK_RE.sub(" ", cleaned)
+    cleaned = _HTML_TAG_RE.sub(" ", cleaned)
+    cleaned = html.unescape(cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def sanitize_text(text: str | None, allow_multiline: bool = False) -> str:

@@ -67,7 +67,7 @@ _ACTIVE_PHASES = {"BEFORE", "CODING"}
 # Phases that represent a finished contest
 _FINISHED_PHASES = {"PENDING_SYSTEM_TEST", "SYSTEM_TEST", "FINISHED"}
 
-_MAX_CONTESTS = 5000  # Safety cap
+_MAX_CONTESTS = 150  # Active/upcoming + recent contests cap for constrained hosts
 
 
 def _build_contest_url(contest_id: int) -> str:

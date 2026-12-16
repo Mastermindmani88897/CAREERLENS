@@ -142,7 +142,7 @@ export function RecommendationCard({
           <div className="flex-1">
             <div className="flex items-center gap-2 mb-1.5 flex-wrap">
               <Badge variant={typeBadgeVariant} className="capitalize">
-                {item.opportunity_type}
+                {item.opportunity_type.replace('_', ' ')}
               </Badge>
               <Badge variant="outline" className="capitalize">
                 {item.work_mode}

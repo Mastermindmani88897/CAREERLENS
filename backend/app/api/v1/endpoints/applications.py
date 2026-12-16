@@ -59,6 +59,12 @@ async def _resolve_profile(db: AsyncSession, user: User):
 
 
 @router.post(
+    "",
+    response_model=ApplicationDetailResponse,
+    status_code=status.HTTP_201_CREATED,
+    include_in_schema=False,
+)
+@router.post(
     "/",
     response_model=ApplicationDetailResponse,
     status_code=status.HTTP_201_CREATED,
@@ -78,6 +84,12 @@ async def create_app_endpoint(
     return ApplicationDetailResponse.model_validate(app_entity)
 
 
+@router.get(
+    "",
+    response_model=ApplicationListResponse,
+    status_code=status.HTTP_200_OK,
+    include_in_schema=False,
+)
 @router.get(
     "/",
     response_model=ApplicationListResponse,

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 import uuid
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
@@ -63,6 +63,25 @@ async def _resolve_profile(db: AsyncSession, user: User):
             ),
         )
     return profile
+
+
+def _cosine_similarity(vec_a: Any, vec_b: Any) -> float:
+    """Compute bounded cosine similarity [-1.0, 1.0] between two persisted embeddings."""
+    if vec_a is None or vec_b is None:
+        return 0.0
+    try:
+        a = [float(x) for x in vec_a]
+        b = [float(x) for x in vec_b]
+    except Exception:
+        return 0.0
+    if not a or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
+    norm_a = math.sqrt(sum(x * x for x in a))
+    norm_b = math.sqrt(sum(y * y for y in b))
+    if norm_a <= 0.0 or norm_b <= 0.0:
+        return 0.0
+    return round(max(-1.0, min(1.0, dot / (norm_a * norm_b))), 4)
 
 
 async def _resolve_opportunity(db: AsyncSession, opportunity_id: uuid.UUID) -> Opportunity:
@@ -147,7 +166,7 @@ async def evaluate_matches(
     """Evaluate and persist hybrid matches across opportunities."""
     profile = await _resolve_profile(db, current_user)
     limit = min(payload.limit, 100)
-    sem_sim = payload.semantic_similarity or 0.0
+    explicit_sem_sim = payload.semantic_similarity
 
     if payload.opportunity_ids:
         opp_ids = payload.opportunity_ids[:limit]
@@ -170,11 +189,16 @@ async def evaluate_matches(
 
     eval_matches: list[Match] = []
     for opp in opps:
+        opp_sem_sim = (
+            explicit_sem_sim
+            if explicit_sem_sim is not None
+            else _cosine_similarity(profile.profile_embedding, opp.job_embedding)
+        )
         m = await compute_and_persist_match(
             db=db,
             profile=profile,
             opportunity=opp,
-            semantic_similarity=sem_sim,
+            semantic_similarity=opp_sem_sim,
             commit=False,
         )
         eval_matches.append(m)
@@ -203,6 +227,12 @@ async def evaluate_matches(
 
 
 @router.post(
+    "",
+    response_model=MatchResponse,
+    status_code=status.HTTP_200_OK,
+    include_in_schema=False,
+)
+@router.post(
     "/",
     response_model=MatchResponse,
     status_code=status.HTTP_200_OK,
@@ -221,12 +251,17 @@ async def trigger_match(
     """Evaluate and persist a hybrid match for the authenticated candidate."""
     profile = await _resolve_profile(db, current_user)
     opportunity = await _resolve_opportunity(db, payload.opportunity_id)
+    effective_sem = (
+        payload.semantic_similarity
+        if payload.semantic_similarity != 0.0 or "semantic_similarity" in payload.model_fields_set
+        else _cosine_similarity(profile.profile_embedding, opportunity.job_embedding)
+    )
 
     match_record = await compute_and_persist_match(
         db=db,
         profile=profile,
         opportunity=opportunity,
-        semantic_similarity=payload.semantic_similarity,
+        semantic_similarity=effective_sem,
         commit=True,
     )
     await cache.invalidate_prefix(f"matches:list:{profile.id}")
@@ -239,6 +274,11 @@ async def trigger_match(
 # ---------------------------------------------------------------------------
 
 
+@router.get(
+    "",
+    response_model=MatchListResponse,
+    include_in_schema=False,
+)
 @router.get(
     "/",
     response_model=MatchListResponse,

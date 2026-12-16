@@ -737,7 +737,7 @@ class TestConnectorOrchestratorWave2:
 
     def test_get_all_connectors_returns_all_eight(self) -> None:
         connectors = get_all_connectors()
-        assert len(connectors) == 8
+        assert len(connectors) == 9
         source_names = {c.source_name for c in connectors}
         expected = {
             "remotive",
@@ -748,6 +748,7 @@ class TestConnectorOrchestratorWave2:
             "usajobs",
             "lever",
             "remoteok",
+            "techsnap_hackathons",
         }
         assert source_names == expected
 

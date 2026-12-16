@@ -45,6 +45,10 @@ from app.models.enums import (
 )
 from app.models.opportunity import Opportunity
 from app.models.tracking import Match
+from app.services.opportunity_skill_normalizer import (
+    extract_skills_from_text,
+    normalize_skill_name,
+)
 
 if TYPE_CHECKING:
     from app.models.candidate import CandidateProfile, Experience
@@ -141,14 +145,46 @@ def _total_experience_years(experiences: list[Experience]) -> float:
     return total_days / 365.25
 
 
+# Related skill families for partial-match identification (normalized lowercase)
+_SKILL_FAMILY_MAP: dict[str, set[str]] = {
+    "javascript": {"typescript", "node.js", "react", "next.js", "vue.js", "angular", "express.js"},
+    "typescript": {"javascript", "node.js", "react", "next.js", "angular"},
+    "react": {"next.js", "typescript", "javascript", "vue.js", "angular"},
+    "next.js": {"react", "typescript", "javascript"},
+    "vue.js": {"react", "javascript", "typescript"},
+    "node.js": {"express.js", "javascript", "typescript"},
+    "python": {"fastapi", "django", "flask", "pytorch", "tensorflow", "pandas", "numpy"},
+    "fastapi": {"python", "django", "flask", "rest api"},
+    "django": {"python", "fastapi", "flask", "rest api"},
+    "flask": {"python", "fastapi", "django", "rest api"},
+    "postgresql": {"sql", "mysql", "sqlite", "pgvector", "cassandra"},
+    "mysql": {"sql", "postgresql", "sqlite"},
+    "sql": {"postgresql", "mysql", "sqlite"},
+    "pytorch": {"tensorflow", "machine learning", "deep learning", "python"},
+    "tensorflow": {"pytorch", "machine learning", "deep learning", "python"},
+    "machine learning": {"deep learning", "pytorch", "tensorflow", "scikit-learn", "pandas"},
+    "docker": {"kubernetes", "ci/cd", "linux", "nginx"},
+    "kubernetes": {"docker", "ci/cd", "aws", "gcp", "azure"},
+    "aws": {"gcp", "azure", "docker", "kubernetes"},
+    "gcp": {"aws", "azure", "docker", "kubernetes"},
+    "azure": {"aws", "gcp", "docker", "kubernetes"},
+    "rest api": {"graphql", "fastapi", "django", "express.js"},
+    "graphql": {"rest api", "typescript", "node.js"},
+}
+
+
 def _normalize_skill(name: str) -> str:
-    """Lowercase, strip, collapse internal whitespace for skill matching."""
-    return " ".join(name.lower().split())
+    """Lowercase canonical skill name for accurate alias-aware skill matching."""
+    collapsed = " ".join(name.lower().split())
+    canonical = normalize_skill_name(collapsed)
+    return canonical.lower() if canonical else collapsed
 
 
 def _candidate_skill_names(profile: CandidateProfile) -> set[str]:
-    """Return normalized set of all candidate skill names."""
-    return {_normalize_skill(s.skill_name) for s in profile.skills}
+    """Return normalized set of verified candidate skill names (strictly from profile.skills)."""
+    return {
+        _normalize_skill(s.skill_name) for s in profile.skills if getattr(s, "skill_name", None)
+    }
 
 
 def _opportunity_skills(opportunity: Opportunity) -> tuple[set[str], set[str]]:
@@ -156,7 +192,8 @@ def _opportunity_skills(opportunity: Opportunity) -> tuple[set[str], set[str]]:
     Return (required_skills, preferred_skills) from an opportunity.
 
     Pulls from both OpportunitySkill rows and the denormalised ARRAY columns,
-    deduplicating so neither source is double-counted.
+    deduplicating so neither source is double-counted. When neither is explicitly
+    tagged, falls back to deterministic extraction from title/description.
     """
     required: set[str] = set()
     preferred: set[str] = set()
@@ -174,6 +211,14 @@ def _opportunity_skills(opportunity: Opportunity) -> tuple[set[str], set[str]]:
         required.add(_normalize_skill(name))
     for name in opportunity.preferred_skills or []:
         preferred.add(_normalize_skill(name))
+
+    if not required and not preferred:
+        title_val = getattr(opportunity, "title", None)
+        desc_val = getattr(opportunity, "description", None)
+        text_parts = [p for p in (title_val, desc_val) if isinstance(p, str) and p.strip()]
+        if text_parts:
+            for extracted in extract_skills_from_text("\n".join(text_parts)):
+                required.add(_normalize_skill(extracted))
 
     return required, preferred
 
@@ -210,6 +255,46 @@ def score_skill_overlap(
     matched_preferred = preferred & candidate_skills
     missing_preferred = preferred - candidate_skills
 
+    # Identify partially matching related skills from candidate's verified skills
+    partially_matching: list[str] = []
+    partially_covered_missing: set[str] = set()
+    for missing_skill in sorted(missing_required | missing_preferred):
+        related_candidates = sorted(_SKILL_FAMILY_MAP.get(missing_skill, set()) & candidate_skills)
+        if related_candidates:
+            partially_covered_missing.add(missing_skill)
+            partially_matching.append(
+                f"{missing_skill} (related candidate skill: {', '.join(related_candidates[:2])})"
+            )
+
+    # Build deterministic learning priorities (uncovered required, covered required, preferred)
+    learning_priorities: list[str] = []
+    for sk in sorted(missing_required - partially_covered_missing):
+        learning_priorities.append(f"High priority (required): {sk}")
+    for sk in sorted(missing_required & partially_covered_missing):
+        learning_priorities.append(f"Medium priority (required, bridge from related skill): {sk}")
+    for sk in sorted(missing_preferred):
+        learning_priorities.append(f"Optional priority (preferred): {sk}")
+
+    if not required and not preferred:
+        skill_gap_summary = (
+            "No specific technical skill requirements were detected for this listing."
+        )
+    elif not missing_required and not missing_preferred:
+        skill_gap_summary = (
+            f"All {len(matched_required)} required and "
+            f"{len(matched_preferred)} preferred skills matched."
+        )
+    elif not missing_required:
+        skill_gap_summary = (
+            f"All {len(matched_required)} required skills matched; "
+            f"{len(missing_preferred)} preferred skills missing."
+        )
+    else:
+        skill_gap_summary = (
+            f"Matched {len(matched_required)} of {len(required)} required skills; "
+            f"focus first on {', '.join(sorted(missing_required)[:3])}."
+        )
+
     req_ratio = len(matched_required) / len(required) if required else 1.0
     pref_ratio = len(matched_preferred) / len(preferred) if preferred else 1.0
 
@@ -232,6 +317,9 @@ def score_skill_overlap(
         "missing_required": sorted(missing_required),
         "matched_preferred": sorted(matched_preferred),
         "missing_preferred": sorted(missing_preferred),
+        "partially_matching_skills": partially_matching,
+        "recommended_learning_priorities": learning_priorities[:6],
+        "skill_gap_summary": skill_gap_summary,
     }
 
 
@@ -756,6 +844,9 @@ def compute_hybrid_match(
         "missing_required_skills": skill_result["missing_required"],
         "matched_preferred_skills": skill_result["matched_preferred"],
         "missing_preferred_skills": skill_result["missing_preferred"],
+        "partially_matching_skills": skill_result.get("partially_matching_skills", []),
+        "recommended_learning_priorities": skill_result.get("recommended_learning_priorities", []),
+        "skill_gap_summary": skill_result.get("skill_gap_summary", ""),
     }
 
     return {

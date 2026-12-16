@@ -450,7 +450,7 @@ class TestE2EConnectorStatusApiVerification:
         assert resp.status_code == 200
 
         data = resp.json()
-        assert data["total_connectors"] == 8
+        assert data["total_connectors"] == len(ALL_REGISTERED_SOURCES)
         returned_sources = {c["source"] for c in data["connectors"]}
         for src in ALL_REGISTERED_SOURCES:
             assert src in returned_sources

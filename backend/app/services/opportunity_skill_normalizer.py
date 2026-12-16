@@ -7,7 +7,10 @@ Ensures skills are normalized, deduplicated per opportunity, and distinguished b
 import re
 from collections.abc import Sequence
 
-from app.services.resume_parser.extractors_info.skills import SKILL_CATALOG
+from app.services.resume_parser.extractors_info.skills import (
+    COMPILED_SKILL_PATTERNS,
+    SKILL_CATALOG,
+)
 
 
 def _split_raw_skills(skills_input: Sequence[str] | str | None) -> list[str]:
@@ -65,6 +68,30 @@ def normalize_skill_name(raw_name: str) -> str:
         return term_replacements[key]
 
     return cleaned
+
+
+def extract_skills_from_text(text: str | None, limit: int = 12) -> list[str]:
+    """
+    Deterministically extract canonical technical/domain skills from text using
+    COMPILED_SKILL_PATTERNS (terms >= 2 chars to avoid single-letter false positives).
+    """
+    if not text or not text.strip():
+        return []
+
+    found: list[str] = []
+    seen_lower: set[str] = set()
+    for term, pat, canonical, _category in COMPILED_SKILL_PATTERNS:
+        if len(term) < 2:
+            continue
+        key = canonical.lower()
+        if key in seen_lower:
+            continue
+        if pat.search(text):
+            seen_lower.add(key)
+            found.append(canonical)
+            if len(found) >= limit:
+                break
+    return found
 
 
 def normalize_opportunity_skills(

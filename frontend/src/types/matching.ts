@@ -102,6 +102,9 @@ export interface SkillGap {
   missing_required_skills: string[]
   matched_preferred_skills: string[]
   missing_preferred_skills: string[]
+  partially_matching_skills?: string[]
+  recommended_learning_priorities?: string[]
+  skill_gap_summary?: string
 }
 
 export interface MatchResponse {
