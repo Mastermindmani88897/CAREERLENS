@@ -1,5 +1,5 @@
 """
-Pydantic schemas for Phase 27 External Application Autofill (Phases 27.2 & 27.3).
+Pydantic schemas for Phase 27 External Application Autofill (Phases 27.2, 27.3 & 27.4).
 """
 
 from __future__ import annotations
@@ -26,6 +26,21 @@ class AutofillPrepareRequest(BaseModel):
             "Optional UUID of a specific resume document. "
             "If omitted, latest active resume is selected."
         ),
+    )
+
+
+class AutofillExecuteRequest(BaseModel):
+    """Optional configuration payload when triggering Phase 27.4 form population."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    overwrite_existing: bool = Field(
+        default=False,
+        description="Whether to overwrite non-empty fields already populated on the page.",
+    )
+    force: bool = Field(
+        default=False,
+        description="Re-run execution even if fields were already populated on this session.",
     )
 
 
@@ -98,6 +113,89 @@ class AutofillPreviewSummarySchema(BaseModel):
     ready_for_review: bool = False
 
 
+class FieldExecutionResultSchema(BaseModel):
+    """Per-field execution result recorded during Phase 27.4 autofill execution."""
+
+    field_key: str
+    label: str
+    field_type: str
+    mapping_source: str | None = None
+    status: str
+    reason: str | None = None
+    verified: bool = False
+
+
+class ResumeAttachmentResultSchema(BaseModel):
+    """Safe resume attachment status summary (without internal storage paths)."""
+
+    status: str = "not_applicable"
+    resume_id: str | None = None
+    filename: str | None = None
+    file_type: str | None = None
+    reason: str | None = None
+
+
+class ExecutionSummarySchema(BaseModel):
+    """Aggregate execution counts and non-submission guarantee."""
+
+    total_detected_fields: int = 0
+    filled_count: int = 0
+    verified_count: int = 0
+    skipped_count: int = 0
+    failed_count: int = 0
+    resume_attachment_status: str = "not_applicable"
+    submitted: bool = False
+
+
+class AutofillExecutionResponse(BaseModel):
+    """Full Phase 27.4 execution status, summary, resume attachment, and field results."""
+
+    session_id: uuid.UUID
+    opportunity_id: uuid.UUID
+    ats_provider: str
+    target_url: str
+    page_url: str | None = None
+    status: str
+    executed_at: str | None = None
+    summary: ExecutionSummarySchema = Field(default_factory=ExecutionSummarySchema)
+    resume_attachment: ResumeAttachmentResultSchema = Field(
+        default_factory=ResumeAttachmentResultSchema
+    )
+    field_results: list[FieldExecutionResultSchema] = Field(default_factory=list)
+    submitted: bool = False
+    notice: str = (
+        "Application form fields have been populated for candidate review. "
+        "External application was NOT submitted."
+    )
+
+
+class ExecutionFieldResultsResponse(BaseModel):
+    """Response for GET /api/v1/autofill/{session_id}/execution/fields."""
+
+    session_id: uuid.UUID
+    status: str
+    executed_at: str | None = None
+    total: int = 0
+    field_results: list[FieldExecutionResultSchema] = Field(default_factory=list)
+
+
+class ExecutionSummaryResponse(BaseModel):
+    """Response for GET /api/v1/autofill/{session_id}/execution/summary."""
+
+    session_id: uuid.UUID
+    status: str
+    executed_at: str | None = None
+    summary: ExecutionSummarySchema = Field(default_factory=ExecutionSummarySchema)
+    resume_attachment: ResumeAttachmentResultSchema = Field(
+        default_factory=ResumeAttachmentResultSchema
+    )
+    submitted: bool = False
+    notice: str = (
+        "Application form fields have been populated for candidate review. "
+        "External application was NOT submitted."
+    )
+
+
 def extract_inspection_snapshot(diagnostic_metadata: dict[str, Any] | None) -> dict[str, Any]:
     """Safely extract Phase 27.3 inspection data stored inside diagnostic_metadata."""
     meta = diagnostic_metadata or {}
@@ -105,8 +203,15 @@ def extract_inspection_snapshot(diagnostic_metadata: dict[str, Any] | None) -> d
     return raw if isinstance(raw, dict) else {}
 
 
+def extract_execution_snapshot(diagnostic_metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Safely extract Phase 27.4 execution data stored inside diagnostic_metadata."""
+    meta = diagnostic_metadata or {}
+    raw = meta.get("execution")
+    return raw if isinstance(raw, dict) else {}
+
+
 class AutofillSessionResponse(BaseModel):
-    """Structured response detailing the prepared/inspected autofill session."""
+    """Structured response detailing the prepared/inspected/executed autofill session."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -128,7 +233,7 @@ class AutofillSessionResponse(BaseModel):
     created_at: datetime = Field(..., description="Session creation timestamp.")
     updated_at: datetime = Field(..., description="Session last updated timestamp.")
 
-    # Phase 27.3 inspection & preview views (hydrated cleanly from diagnostic_metadata)
+    # Phase 27.3 inspection & preview views
     form_detected: bool | None = None
     page_title: str | None = None
     inspected_at: str | None = None
@@ -138,38 +243,65 @@ class AutofillSessionResponse(BaseModel):
     uncertain_mappings: list[FieldMappingItemSchema] = Field(default_factory=list)
     preview: AutofillPreviewSummarySchema | None = None
 
+    # Phase 27.4 execution summary & results views
+    executed_at: str | None = None
+    execution_summary: ExecutionSummarySchema | None = None
+    resume_attachment: ResumeAttachmentResultSchema | None = None
+    execution_field_results: list[FieldExecutionResultSchema] = Field(default_factory=list)
+
     @model_validator(mode="after")
     def populate_inspection_fields(self) -> AutofillSessionResponse:
         insp = extract_inspection_snapshot(self.diagnostic_metadata)
-        if not insp:
-            return self
+        if insp:
+            self.form_detected = insp.get("form_detected")
+            self.page_title = insp.get("page_title")
+            self.inspected_at = insp.get("inspected_at")
 
-        self.form_detected = insp.get("form_detected")
-        self.page_title = insp.get("page_title")
-        self.inspected_at = insp.get("inspected_at")
+            if "detected_fields" in insp and not self.detected_fields:
+                self.detected_fields = [
+                    DetectedFormFieldSchema.model_validate(item)
+                    for item in insp.get("detected_fields", [])
+                ]
+            if "field_mappings" in insp and not self.field_mappings:
+                self.field_mappings = [
+                    FieldMappingItemSchema.model_validate(item)
+                    for item in insp.get("field_mappings", [])
+                ]
+            if "missing_required_fields" in insp and not self.missing_required_fields:
+                self.missing_required_fields = [
+                    MissingFieldItemSchema.model_validate(item)
+                    for item in insp.get("missing_required_fields", [])
+                ]
+            if "uncertain_mappings" in insp and not self.uncertain_mappings:
+                self.uncertain_mappings = [
+                    FieldMappingItemSchema.model_validate(item)
+                    for item in insp.get("uncertain_mappings", [])
+                ]
+            if "preview" in insp and isinstance(insp.get("preview"), dict) and self.preview is None:
+                self.preview = AutofillPreviewSummarySchema.model_validate(insp["preview"])
 
-        if "detected_fields" in insp and not self.detected_fields:
-            self.detected_fields = [
-                DetectedFormFieldSchema.model_validate(item)
-                for item in insp.get("detected_fields", [])
-            ]
-        if "field_mappings" in insp and not self.field_mappings:
-            self.field_mappings = [
-                FieldMappingItemSchema.model_validate(item)
-                for item in insp.get("field_mappings", [])
-            ]
-        if "missing_required_fields" in insp and not self.missing_required_fields:
-            self.missing_required_fields = [
-                MissingFieldItemSchema.model_validate(item)
-                for item in insp.get("missing_required_fields", [])
-            ]
-        if "uncertain_mappings" in insp and not self.uncertain_mappings:
-            self.uncertain_mappings = [
-                FieldMappingItemSchema.model_validate(item)
-                for item in insp.get("uncertain_mappings", [])
-            ]
-        if "preview" in insp and isinstance(insp.get("preview"), dict) and self.preview is None:
-            self.preview = AutofillPreviewSummarySchema.model_validate(insp["preview"])
+        exec_snap = extract_execution_snapshot(self.diagnostic_metadata)
+        if exec_snap:
+            self.executed_at = exec_snap.get("executed_at")
+            if (
+                "summary" in exec_snap
+                and isinstance(exec_snap.get("summary"), dict)
+                and self.execution_summary is None
+            ):
+                self.execution_summary = ExecutionSummarySchema.model_validate(exec_snap["summary"])
+            if (
+                "resume_attachment" in exec_snap
+                and isinstance(exec_snap.get("resume_attachment"), dict)
+                and self.resume_attachment is None
+            ):
+                self.resume_attachment = ResumeAttachmentResultSchema.model_validate(
+                    exec_snap["resume_attachment"]
+                )
+            if "field_results" in exec_snap and not self.execution_field_results:
+                self.execution_field_results = [
+                    FieldExecutionResultSchema.model_validate(item)
+                    for item in exec_snap.get("field_results", [])
+                ]
 
         return self
 

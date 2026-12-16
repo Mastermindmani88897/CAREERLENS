@@ -1,9 +1,11 @@
 /**
- * AutofillPreparationPanel for Phase 27.3.
- * Enables authenticated candidates to prepare an ATS autofill session,
- * launch Playwright form inspection, review detected fields, mapped candidate values,
- * uncertain mappings, missing required fields, and cancel the session.
- * Never submits external applications automatically.
+ * AutofillPreparationPanel for Phases 27.3 & 27.4.
+ * Enables authenticated candidates to:
+ * - Prepare an ATS autofill session
+ * - Launch Playwright form inspection and review mappings/missing fields
+ * - Execute automated form filling + resume attachment (strictly without submitting)
+ * - Inspect filled, verified, skipped, and failed fields + resume attachment status
+ * - Cancel active sessions
  */
 
 import * as React from 'react'
@@ -14,10 +16,12 @@ import {
   Bot,
   CheckCircle2,
   ClipboardList,
+  FileCheck2,
   Loader2,
   LogIn,
   Play,
   ShieldCheck,
+  Sparkles,
   XCircle,
 } from 'lucide-react'
 
@@ -33,10 +37,12 @@ import {
 import {
   AutofillError,
   cancelAutofillSession,
+  executeAutofillSession,
   inspectAutofillSession,
   prepareAutofillSession,
 } from '@/services/autofillService'
 import type {
+  AutofillExecutionResponse,
   AutofillPreviewResponse,
   AutofillSessionResponse,
 } from '@/types/autofill'
@@ -56,6 +62,27 @@ function formatMappedValue(val: unknown): string {
   return JSON.stringify(val)
 }
 
+function formatExecutionStatusLabel(status: string): string {
+  switch (status) {
+    case 'verified':
+      return 'Verified'
+    case 'filled':
+      return 'Filled'
+    case 'skipped_missing_value':
+      return 'Skipped (Missing)'
+    case 'skipped_uncertain_mapping':
+      return 'Skipped (Uncertain)'
+    case 'skipped_existing_value':
+      return 'Skipped (Existing)'
+    case 'skipped_unsupported':
+      return 'Skipped (Unsupported)'
+    case 'failed':
+      return 'Failed'
+    default:
+      return status
+  }
+}
+
 export function AutofillPreparationPanel({
   opportunityId,
   jobUrl,
@@ -67,13 +94,19 @@ export function AutofillPreparationPanel({
   const [preview, setPreview] = React.useState<AutofillPreviewResponse | null>(
     null
   )
-  const [activeTab, setActiveTab] = React.useState<'mappings' | 'fields'>(
-    'mappings'
-  )
+  const [execution, setExecution] =
+    React.useState<AutofillExecutionResponse | null>(null)
+  const [activeTab, setActiveTab] = React.useState<
+    'mappings' | 'fields' | 'execution'
+  >('mappings')
   const [preparing, setPreparing] = React.useState(false)
   const [inspecting, setInspecting] = React.useState(false)
+  const [executing, setExecuting] = React.useState(false)
   const [cancelling, setCancelling] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  const [lastFailedAction, setLastFailedAction] = React.useState<
+    'inspect' | 'execute' | null
+  >(null)
 
   if (!jobUrl) {
     return null
@@ -82,6 +115,7 @@ export function AutofillPreparationPanel({
   const handlePrepare = async () => {
     setPreparing(true)
     setError(null)
+    setLastFailedAction(null)
     try {
       const prepared = await prepareAutofillSession(opportunityId)
       setSession(prepared)
@@ -106,6 +140,8 @@ export function AutofillPreparationPanel({
       } else {
         setPreview(null)
       }
+      setExecution(null)
+      setActiveTab('mappings')
     } catch (err: unknown) {
       const msg =
         err instanceof AutofillError || err instanceof Error
@@ -121,9 +157,12 @@ export function AutofillPreparationPanel({
     if (!session) return
     setInspecting(true)
     setError(null)
+    setLastFailedAction(null)
     try {
       const result = await inspectAutofillSession(session.id)
       setPreview(result)
+      setExecution(null)
+      setActiveTab('mappings')
       setSession((prev) =>
         prev ? { ...prev, status: result.status } : prev
       )
@@ -133,8 +172,33 @@ export function AutofillPreparationPanel({
           ? err.message
           : 'External form inspection failed.'
       setError(msg)
+      setLastFailedAction('inspect')
     } finally {
       setInspecting(false)
+    }
+  }
+
+  const handleExecuteAutofill = async (force = false) => {
+    if (!session) return
+    setExecuting(true)
+    setError(null)
+    setLastFailedAction(null)
+    try {
+      const result = await executeAutofillSession(session.id, { force })
+      setExecution(result)
+      setActiveTab('execution')
+      setSession((prev) =>
+        prev ? { ...prev, status: result.status } : prev
+      )
+    } catch (err: unknown) {
+      const msg =
+        err instanceof AutofillError || err instanceof Error
+          ? err.message
+          : 'Automated form filling failed.'
+      setError(msg)
+      setLastFailedAction('execute')
+    } finally {
+      setExecuting(false)
     }
   }
 
@@ -142,10 +206,12 @@ export function AutofillPreparationPanel({
     if (!session) return
     setCancelling(true)
     setError(null)
+    setLastFailedAction(null)
     try {
       const cancelled = await cancelAutofillSession(session.id)
       setSession(cancelled)
       setPreview(null)
+      setExecution(null)
     } catch (err: unknown) {
       const msg =
         err instanceof AutofillError || err instanceof Error
@@ -157,6 +223,16 @@ export function AutofillPreparationPanel({
     }
   }
 
+  const filledAndVerifiedFields =
+    execution?.field_results.filter(
+      (r) => r.status === 'verified' || r.status === 'filled'
+    ) || []
+  const skippedFields =
+    execution?.field_results.filter((r) => r.status.startsWith('skipped_')) ||
+    []
+  const failedFields =
+    execution?.field_results.filter((r) => r.status === 'failed') || []
+
   return (
     <Card
       className="border-primary/20 shadow-sm"
@@ -167,10 +243,10 @@ export function AutofillPreparationPanel({
           <div>
             <CardTitle className="text-base font-bold flex items-center gap-2">
               <Bot className="h-4 w-4 text-primary" aria-hidden="true" />
-              External Application Autofill Preview
+              External Application Autofill Assistant
             </CardTitle>
             <CardDescription className="text-xs mt-1">
-              Inspect supported Greenhouse or Lever application forms and preview candidate field mappings without automatic submission.
+              Inspect supported Greenhouse or Lever application forms, populate verified candidate fields, and attach your resume without automatic submission.
             </CardDescription>
           </div>
           {session && (
@@ -182,7 +258,8 @@ export function AutofillPreparationPanel({
                 variant={
                   session.status === 'cancelled'
                     ? 'destructive'
-                    : session.status === 'candidate_review'
+                    : session.status === 'fields_populated' ||
+                      session.status === 'candidate_review'
                     ? 'default'
                     : 'secondary'
                 }
@@ -200,7 +277,7 @@ export function AutofillPreparationPanel({
         {!isAuthenticated ? (
           <div className="rounded-lg border border-dashed border-border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-muted/20">
             <p className="text-xs text-muted-foreground">
-              Sign in to prepare an autofill session and inspect external ATS application fields.
+              Sign in to prepare an autofill session, inspect external ATS application fields, and populate supported inputs.
             </p>
             <Link to="/login">
               <Button size="sm" variant="outline">
@@ -218,7 +295,7 @@ export function AutofillPreparationPanel({
                 aria-hidden="true"
               />
               <span>
-                <strong>Review-Only Mode:</strong> Inspection detects fields and maps your verified profile data locally. CareerLens never bypasses CAPTCHAs or submits external applications automatically.
+                <strong>Non-Submission Guarantee:</strong> CareerLens populates only verified profile data and your stored resume. It never bypasses CAPTCHAs or submits external applications automatically.
               </span>
             </div>
 
@@ -235,18 +312,24 @@ export function AutofillPreparationPanel({
                   />
                   <span>{error}</span>
                 </div>
-                {session && session.status !== 'cancelled' && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void handleInspect()}
-                    disabled={inspecting}
-                    className="h-7 text-xs shrink-0"
-                  >
-                    Retry
-                  </Button>
-                )}
+                {session &&
+                  session.status !== 'cancelled' &&
+                  lastFailedAction && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        lastFailedAction === 'execute'
+                          ? void handleExecuteAutofill(true)
+                          : void handleInspect()
+                      }
+                      disabled={inspecting || executing}
+                      className="h-7 text-xs shrink-0"
+                    >
+                      Retry
+                    </Button>
+                  )}
               </div>
             )}
 
@@ -288,8 +371,9 @@ export function AutofillPreparationPanel({
                 <Button
                   type="button"
                   size="sm"
+                  variant={preview ? 'outline' : 'default'}
                   onClick={() => void handleInspect()}
-                  disabled={inspecting || cancelling}
+                  disabled={inspecting || executing || cancelling}
                   data-testid="inspect-autofill-btn"
                 >
                   {inspecting ? (
@@ -308,6 +392,36 @@ export function AutofillPreparationPanel({
                   )}
                 </Button>
 
+                {preview && preview.detected_fields.length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() =>
+                      void handleExecuteAutofill(Boolean(execution))
+                    }
+                    disabled={inspecting || executing || cancelling}
+                    data-testid="start-autofill-btn"
+                  >
+                    {executing ? (
+                      <>
+                        <Loader2
+                          className="mr-2 h-4 w-4 animate-spin"
+                          aria-hidden="true"
+                        />
+                        Populating Form Fields...
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles
+                          className="mr-2 h-3.5 w-3.5"
+                          aria-hidden="true"
+                        />
+                        {execution ? 'Re-run Autofill' : 'Start Autofill'}
+                      </>
+                    )}
+                  </Button>
+                )}
+
                 <Button
                   type="button"
                   size="sm"
@@ -319,6 +433,128 @@ export function AutofillPreparationPanel({
                   <XCircle className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
                   {cancelling ? 'Cancelling...' : 'Cancel Session'}
                 </Button>
+              </div>
+            )}
+
+            {/* Execution Progress Banner */}
+            {executing && (
+              <div
+                role="status"
+                data-testid="autofill-execution-progress"
+                className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs flex items-center gap-2 text-foreground"
+              >
+                <Loader2
+                  className="h-4 w-4 animate-spin text-primary shrink-0"
+                  aria-hidden="true"
+                />
+                <span>
+                  Populating verified fields and attaching your authorized resume without submitting...
+                </span>
+              </div>
+            )}
+
+            {/* Execution Summary & Results (Phase 27.4) */}
+            {execution && (
+              <div
+                className="space-y-4 pt-3 border-t border-border/60"
+                data-testid="autofill-execution-section"
+              >
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs flex items-start gap-2 text-emerald-800 dark:text-emerald-300">
+                  <CheckCircle2
+                    className="h-4 w-4 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <p className="font-semibold">{execution.notice}</p>
+                    <p className="text-[11px] opacity-90 mt-0.5">
+                      Populated {execution.summary.filled_count} of{' '}
+                      {execution.summary.total_detected_fields} detected fields (
+                      {execution.summary.verified_count} verified,{' '}
+                      {execution.summary.skipped_count} skipped,{' '}
+                      {execution.summary.failed_count} failed).
+                    </p>
+                  </div>
+                </div>
+
+                {/* Aggregate Counts */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                  <div className="rounded-lg border border-border bg-card p-3">
+                    <span className="text-[11px] text-muted-foreground block">
+                      Total Fields
+                    </span>
+                    <span className="text-lg font-bold text-foreground">
+                      {execution.summary.total_detected_fields}
+                    </span>
+                  </div>
+                  <div className="rounded-lg border border-border bg-card p-3">
+                    <span className="text-[11px] text-muted-foreground block">
+                      Filled
+                    </span>
+                    <span className="text-lg font-bold text-primary">
+                      {execution.summary.filled_count}
+                    </span>
+                  </div>
+                  <div className="rounded-lg border border-border bg-card p-3">
+                    <span className="text-[11px] text-muted-foreground block">
+                      Verified
+                    </span>
+                    <span className="text-lg font-bold text-emerald-600 dark:text-emerald-400">
+                      {execution.summary.verified_count}
+                    </span>
+                  </div>
+                  <div className="rounded-lg border border-border bg-card p-3">
+                    <span className="text-[11px] text-muted-foreground block">
+                      Skipped
+                    </span>
+                    <span className="text-lg font-bold text-amber-600 dark:text-amber-400">
+                      {execution.summary.skipped_count}
+                    </span>
+                  </div>
+                  <div className="rounded-lg border border-border bg-card p-3">
+                    <span className="text-[11px] text-muted-foreground block">
+                      Failed
+                    </span>
+                    <span className="text-lg font-bold text-rose-600 dark:text-rose-400">
+                      {execution.summary.failed_count}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Resume Attachment Status */}
+                <div
+                  className="rounded-lg border border-border bg-muted/30 p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  data-testid="autofill-resume-status"
+                >
+                  <div className="flex items-center gap-2">
+                    <FileCheck2
+                      className="h-4 w-4 text-primary shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <span className="font-semibold text-foreground">
+                        Resume Attachment:{' '}
+                      </span>
+                      <span className="text-muted-foreground">
+                        {execution.resume_attachment.filename
+                          ? `${execution.resume_attachment.filename} (${(execution.resume_attachment.file_type || '').toUpperCase()})`
+                          : execution.resume_attachment.reason ||
+                            'No resume file attached'}
+                      </span>
+                    </div>
+                  </div>
+                  <Badge
+                    variant={
+                      execution.resume_attachment.status === 'attached_verified'
+                        ? 'default'
+                        : execution.resume_attachment.status === 'failed'
+                        ? 'destructive'
+                        : 'secondary'
+                    }
+                    className="text-[10px] w-fit"
+                  >
+                    {execution.resume_attachment.status}
+                  </Badge>
+                </div>
               </div>
             )}
 
@@ -421,10 +657,24 @@ export function AutofillPreparationPanel({
                   </div>
                 )}
 
-                {/* Tabs: Mappings Preview vs Detected Form Fields */}
+                {/* Tabs: Execution Results / Mappings Preview / Detected Form Fields */}
                 {preview.detected_fields.length > 0 && (
                   <div className="space-y-3">
-                    <div className="flex items-center gap-2 border-b border-border/60 pb-2">
+                    <div className="flex flex-wrap items-center gap-2 border-b border-border/60 pb-2">
+                      {execution && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={
+                            activeTab === 'execution' ? 'default' : 'ghost'
+                          }
+                          onClick={() => setActiveTab('execution')}
+                          className="h-7 text-xs"
+                          data-testid="tab-execution-results"
+                        >
+                          Execution Results ({execution.field_results.length})
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         size="sm"
@@ -447,7 +697,108 @@ export function AutofillPreparationPanel({
                       </Button>
                     </div>
 
-                    {activeTab === 'mappings' ? (
+                    {activeTab === 'execution' && execution && (
+                      <div
+                        className="space-y-4"
+                        data-testid="execution-results-list"
+                      >
+                        {filledAndVerifiedFields.length > 0 && (
+                          <div className="space-y-2">
+                            <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                              Populated Fields ({filledAndVerifiedFields.length}
+                              )
+                            </p>
+                            {filledAndVerifiedFields.map((r) => (
+                              <div
+                                key={r.field_key}
+                                className="rounded-lg border border-border p-2.5 text-xs flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-semibold text-foreground">
+                                    {r.label}
+                                  </span>
+                                  <span className="ml-2 text-[11px] text-muted-foreground">
+                                    [{r.field_type}]
+                                  </span>
+                                  {r.mapping_source && (
+                                    <span className="ml-2 text-[11px] text-muted-foreground">
+                                      ({r.mapping_source})
+                                    </span>
+                                  )}
+                                </div>
+                                <Badge variant="default" className="text-[10px]">
+                                  {formatExecutionStatusLabel(r.status)}
+                                </Badge>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {skippedFields.length > 0 && (
+                          <div className="space-y-2">
+                            <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                              Skipped Fields ({skippedFields.length})
+                            </p>
+                            {skippedFields.map((r) => (
+                              <div
+                                key={r.field_key}
+                                className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-2.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-semibold text-foreground">
+                                    {r.label}
+                                  </span>
+                                  {r.reason && (
+                                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                                      {r.reason}
+                                    </p>
+                                  )}
+                                </div>
+                                <Badge
+                                  variant="secondary"
+                                  className="text-[10px] shrink-0 w-fit"
+                                >
+                                  {formatExecutionStatusLabel(r.status)}
+                                </Badge>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {failedFields.length > 0 && (
+                          <div className="space-y-2">
+                            <p className="text-xs font-semibold text-rose-700 dark:text-rose-400">
+                              Failed Fields ({failedFields.length})
+                            </p>
+                            {failedFields.map((r) => (
+                              <div
+                                key={r.field_key}
+                                className="rounded-lg border border-rose-500/30 bg-rose-500/5 p-2.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-semibold text-foreground">
+                                    {r.label}
+                                  </span>
+                                  {r.reason && (
+                                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                                      {r.reason}
+                                    </p>
+                                  )}
+                                </div>
+                                <Badge
+                                  variant="destructive"
+                                  className="text-[10px] shrink-0 w-fit"
+                                >
+                                  {formatExecutionStatusLabel(r.status)}
+                                </Badge>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {activeTab === 'mappings' && (
                       <div className="space-y-2">
                         {preview.field_mappings.map((m) => (
                           <div
@@ -506,7 +857,9 @@ export function AutofillPreparationPanel({
                           </div>
                         ))}
                       </div>
-                    ) : (
+                    )}
+
+                    {activeTab === 'fields' && (
                       <div className="space-y-2">
                         {preview.detected_fields.map((f) => (
                           <div

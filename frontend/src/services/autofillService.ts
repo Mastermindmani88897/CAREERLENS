@@ -5,9 +5,13 @@
  */
 
 import type {
+  AutofillExecuteRequest,
+  AutofillExecutionResponse,
   AutofillPreviewResponse,
   AutofillSessionResponse,
   DetectedFieldsResponse,
+  ExecutionFieldResultsResponse,
+  ExecutionSummaryResponse,
   FieldMappingsResponse,
   MissingFieldsResponse,
 } from '@/types/autofill'
@@ -215,6 +219,84 @@ export async function cancelAutofillSession(
     `/api/v1/autofill/${encodeURIComponent(sessionId)}/cancel`,
     {
       method: 'POST',
+      headers: getAuthHeaders(token),
+    }
+  )
+
+  if (!response.ok) {
+    throw new AutofillError(await parseErrorMessage(response), response.status)
+  }
+
+  return response.json()
+}
+
+export async function executeAutofillSession(
+  sessionId: string,
+  options: AutofillExecuteRequest = {},
+  token?: string
+): Promise<AutofillExecutionResponse> {
+  const response = await fetch(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/execute`,
+    {
+      method: 'POST',
+      headers: getAuthHeaders(token),
+      body: JSON.stringify(options),
+    }
+  )
+
+  if (!response.ok) {
+    throw new AutofillError(await parseErrorMessage(response), response.status)
+  }
+
+  return response.json()
+}
+
+export async function getAutofillExecution(
+  sessionId: string,
+  token?: string
+): Promise<AutofillExecutionResponse> {
+  const response = await fetch(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/execution`,
+    {
+      method: 'GET',
+      headers: getAuthHeaders(token),
+    }
+  )
+
+  if (!response.ok) {
+    throw new AutofillError(await parseErrorMessage(response), response.status)
+  }
+
+  return response.json()
+}
+
+export async function getExecutionFields(
+  sessionId: string,
+  token?: string
+): Promise<ExecutionFieldResultsResponse> {
+  const response = await fetch(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/execution/fields`,
+    {
+      method: 'GET',
+      headers: getAuthHeaders(token),
+    }
+  )
+
+  if (!response.ok) {
+    throw new AutofillError(await parseErrorMessage(response), response.status)
+  }
+
+  return response.json()
+}
+
+export async function getExecutionSummary(
+  sessionId: string,
+  token?: string
+): Promise<ExecutionSummaryResponse> {
+  const response = await fetch(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/execution/summary`,
+    {
+      method: 'GET',
       headers: getAuthHeaders(token),
     }
   )

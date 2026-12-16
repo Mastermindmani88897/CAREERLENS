@@ -547,3 +547,31 @@ All `/api/v1/autofill/*` endpoints require `Authorization: Bearer <token>`, cand
 - **Endpoint**: `POST /api/v1/autofill/{session_id}/cancel`
 - **Authentication**: Required (`Bearer <token>`)
 - **Purpose**: Transitions an active autofill session to `cancelled` (`409 Conflict` if already `submitted_verified`).
+
+#### 54. Execute Automated Form Filling (Phase 27.4)
+- **Endpoint**: `POST /api/v1/autofill/{session_id}/execute`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Opens the inspected ATS page in an isolated Playwright session, populates verified candidate fields, attaches the authorized candidate resume from `RESUME_UPLOAD_DIR`, verifies populated DOM values, and persists per-field execution telemetry without clicking Submit (`submitted: false`). Handles repeated requests idempotently when `force=false` and blocks concurrent runs with `409 Conflict`.
+- **Request Body (`AutofillExecuteRequest`, optional)**:
+  ```json
+  {
+    "overwrite_existing": false,
+    "force": false
+  }
+  ```
+- **Response `200 OK` (`AutofillExecutionResponse`)**
+
+#### 55. Get Autofill Execution Status & Results
+- **Endpoint**: `GET /api/v1/autofill/{session_id}/execution`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Returns `AutofillExecutionResponse` including status, aggregate counts, resume attachment status, and per-field execution results.
+
+#### 56. Get Per-Field Execution Results
+- **Endpoint**: `GET /api/v1/autofill/{session_id}/execution/fields`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Returns `ExecutionFieldResultsResponse` with per-field status (`verified`, `filled`, `skipped_missing_value`, `skipped_uncertain_mapping`, `skipped_existing_value`, `skipped_unsupported`, `failed`), mapping source, and verification flag.
+
+#### 57. Get Aggregate Execution Summary
+- **Endpoint**: `GET /api/v1/autofill/{session_id}/execution/summary`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Returns `ExecutionSummaryResponse` with total detected, filled, verified, skipped, failed counts, and resume attachment status.

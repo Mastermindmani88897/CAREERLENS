@@ -6,6 +6,7 @@ import { AutofillPreparationPanel } from '@/components/autofill/AutofillPreparat
 import * as autofillService from '@/services/autofillService'
 import { renderWithRouter } from '@/test/test-utils'
 import type {
+  AutofillExecutionResponse,
   AutofillPreviewResponse,
   AutofillSessionResponse,
 } from '@/types/autofill'
@@ -141,6 +142,62 @@ const mockPreview: AutofillPreviewResponse = {
   },
   notes: [],
   expires_at: '2026-12-31T23:59:59Z',
+}
+
+const mockExecution: AutofillExecutionResponse = {
+  session_id: 'sess-273-001',
+  opportunity_id: 'opp-001',
+  ats_provider: 'greenhouse',
+  target_url: 'https://boards.greenhouse.io/acme/jobs/12345',
+  page_url: 'https://boards.greenhouse.io/acme/jobs/12345',
+  status: 'fields_populated',
+  executed_at: '2026-12-16T10:02:00Z',
+  summary: {
+    total_detected_fields: 3,
+    filled_count: 1,
+    verified_count: 1,
+    skipped_count: 1,
+    failed_count: 1,
+    resume_attachment_status: 'attached_verified',
+    submitted: false,
+  },
+  resume_attachment: {
+    status: 'attached_verified',
+    resume_id: 'res-001',
+    filename: 'ada_resume.pdf',
+    file_type: 'pdf',
+  },
+  field_results: [
+    {
+      field_key: 'first_name',
+      label: 'First Name',
+      field_type: 'text',
+      mapping_source: 'contact.first_name',
+      status: 'verified',
+      verified: true,
+    },
+    {
+      field_key: 'website',
+      label: 'Website',
+      field_type: 'url',
+      mapping_source: 'contact.portfolio_url',
+      status: 'skipped_uncertain_mapping',
+      reason: 'Generic website field; verify portfolio vs GitHub.',
+      verified: false,
+    },
+    {
+      field_key: 'work_auth',
+      label: 'Are you legally authorized to work?',
+      field_type: 'radio',
+      mapping_source: null,
+      status: 'failed',
+      reason: 'Control could not be resolved.',
+      verified: false,
+    },
+  ],
+  submitted: false,
+  notice:
+    'Application form fields have been populated for candidate review. External application was NOT submitted.',
 }
 
 describe('Phase 27.3 AutofillPreparationPanel & Service', () => {
@@ -279,6 +336,74 @@ describe('Phase 27.3 AutofillPreparationPanel & Service', () => {
           Authorization: 'Bearer jwt.test.token',
         }),
       })
+    )
+  })
+
+  it('starts autofill execution, shows progress, renders filled/skipped/failed/resume status, and handles errors', async () => {
+    vi.spyOn(autofillService, 'prepareAutofillSession').mockResolvedValueOnce(
+      mockSession
+    )
+    vi.spyOn(autofillService, 'inspectAutofillSession').mockResolvedValueOnce(
+      mockPreview
+    )
+
+    let resolveExec!: (val: AutofillExecutionResponse) => void
+    const pendingExec = new Promise<AutofillExecutionResponse>((resolve) => {
+      resolveExec = resolve
+    })
+    const execSpy = vi
+      .spyOn(autofillService, 'executeAutofillSession')
+      .mockReturnValueOnce(pendingExec)
+      .mockRejectedValueOnce(
+        new autofillService.AutofillError('Execution timed out.', 422)
+      )
+
+    const user = userEvent.setup()
+    renderWithRouter(
+      <AutofillPreparationPanel
+        opportunityId="opp-001"
+        jobUrl="https://boards.greenhouse.io/acme/jobs/12345"
+        isAuthenticated={true}
+      />
+    )
+
+    await user.click(screen.getByTestId('prepare-autofill-btn'))
+    await user.click(await screen.findByTestId('inspect-autofill-btn'))
+
+    const startBtn = await screen.findByTestId('start-autofill-btn')
+    await user.click(startBtn)
+
+    expect(
+      await screen.findByTestId('autofill-execution-progress')
+    ).toBeInTheDocument()
+    expect(execSpy).toHaveBeenCalledWith('sess-273-001', { force: false })
+
+    resolveExec(mockExecution)
+
+    expect(
+      await screen.findByTestId('autofill-execution-section')
+    ).toBeInTheDocument()
+    expect(screen.getByText(/External application was NOT submitted/i)).toBeInTheDocument()
+    expect(screen.getByTestId('autofill-resume-status')).toHaveTextContent(
+      'ada_resume.pdf'
+    )
+    expect(screen.getByTestId('autofill-resume-status')).toHaveTextContent(
+      'attached_verified'
+    )
+    expect(screen.getByTestId('execution-results-list')).toHaveTextContent(
+      'Populated Fields (1)'
+    )
+    expect(screen.getByTestId('execution-results-list')).toHaveTextContent(
+      'Skipped Fields (1)'
+    )
+    expect(screen.getByTestId('execution-results-list')).toHaveTextContent(
+      'Failed Fields (1)'
+    )
+
+    // Trigger re-run error state
+    await user.click(screen.getByTestId('start-autofill-btn'))
+    expect(await screen.findByTestId('autofill-error-alert')).toHaveTextContent(
+      'Execution timed out.'
     )
   })
 })

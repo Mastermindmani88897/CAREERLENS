@@ -149,3 +149,85 @@ export interface MissingFieldsResponse {
   profile_missing_fields: string[]
   total_missing_required: number
 }
+
+export type FieldExecutionStatus =
+  | 'filled'
+  | 'verified'
+  | 'skipped_missing_value'
+  | 'skipped_uncertain_mapping'
+  | 'skipped_existing_value'
+  | 'skipped_unsupported'
+  | 'failed'
+
+export interface FieldExecutionResult {
+  field_key: string
+  label: string
+  field_type: string
+  mapping_source?: string | null
+  status: FieldExecutionStatus | string
+  reason?: string | null
+  verified: boolean
+}
+
+export interface ResumeAttachmentResult {
+  status:
+    | 'attached_verified'
+    | 'attached'
+    | 'skipped_missing'
+    | 'skipped_unsupported'
+    | 'failed'
+    | 'not_applicable'
+    | string
+  resume_id?: string | null
+  filename?: string | null
+  file_type?: string | null
+  reason?: string | null
+}
+
+export interface ExecutionSummary {
+  total_detected_fields: number
+  filled_count: number
+  verified_count: number
+  skipped_count: number
+  failed_count: number
+  resume_attachment_status: string
+  submitted: boolean
+}
+
+export interface AutofillExecuteRequest {
+  overwrite_existing?: boolean
+  force?: boolean
+}
+
+export interface AutofillExecutionResponse {
+  session_id: string
+  opportunity_id: string
+  ats_provider: string
+  target_url: string
+  page_url?: string | null
+  status: string
+  executed_at?: string | null
+  summary: ExecutionSummary
+  resume_attachment: ResumeAttachmentResult
+  field_results: FieldExecutionResult[]
+  submitted: boolean
+  notice: string
+}
+
+export interface ExecutionFieldResultsResponse {
+  session_id: string
+  status: string
+  executed_at?: string | null
+  total: number
+  field_results: FieldExecutionResult[]
+}
+
+export interface ExecutionSummaryResponse {
+  session_id: string
+  status: string
+  executed_at?: string | null
+  summary: ExecutionSummary
+  resume_attachment: ResumeAttachmentResult
+  submitted: boolean
+  notice: string
+}

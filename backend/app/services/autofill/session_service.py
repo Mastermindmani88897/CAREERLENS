@@ -1,8 +1,8 @@
 """
-Autofill Session Orchestration Service for Phase 27 (Phases 27.2 & 27.3).
+Autofill Session Orchestration Service for Phase 27 (Phases 27.2, 27.3 & 27.4).
 
 Coordinates opportunity URL validation, ATS provider detection, candidate profile mapping,
-Playwright browser inspection, form detection, field-to-candidate preview generation,
+Playwright browser inspection, automated form population (strictly without submission),
 and idempotent session persistence.
 """
 
@@ -24,15 +24,22 @@ from app.models.enums import ATSProvider, AutofillSessionStatus
 from app.models.opportunity import Opportunity
 from app.models.user import User
 from app.schemas.autofill import (
+    AutofillExecutionResponse,
     AutofillPrepareRequest,
     AutofillPreviewResponse,
     AutofillPreviewSummarySchema,
     DetectedFieldsResponse,
     DetectedFormFieldSchema,
+    ExecutionFieldResultsResponse,
+    ExecutionSummaryResponse,
+    ExecutionSummarySchema,
+    FieldExecutionResultSchema,
     FieldMappingItemSchema,
     FieldMappingsResponse,
     MissingFieldItemSchema,
     MissingFieldsResponse,
+    ResumeAttachmentResultSchema,
+    extract_execution_snapshot,
     extract_inspection_snapshot,
 )
 from app.services.autofill.browser_manager import open_secure_browser_session
@@ -50,8 +57,14 @@ from app.services.autofill.exceptions import (
     ResumeNotFoundError,
     UnsupportedProviderError,
 )
-from app.services.autofill.field_mapper import map_form_fields_to_candidate
-from app.services.autofill.form_detector import detect_application_form_fields
+from app.services.autofill.field_mapper import FieldMappingItem, map_form_fields_to_candidate
+from app.services.autofill.form_detector import (
+    DetectedFormField,
+    FieldLocatorStrategy,
+    FieldOption,
+    detect_application_form_fields,
+)
+from app.services.autofill.form_filler import execute_form_fill
 from app.services.autofill.payload_builder import build_normalized_autofill_payload
 from app.services.autofill.provider_detector import detect_ats_provider
 from app.services.autofill.url_validator import validate_external_application_url
@@ -272,6 +285,10 @@ async def inspect_autofill_session(
         raise AutofillStateError("Cancelled autofill session cannot be inspected.")
     if session.status == AutofillSessionStatus.SUBMITTED_VERIFIED.value:
         raise AutofillStateError("Submitted autofill session cannot be re-inspected.")
+    if session.status == AutofillSessionStatus.ASSISTANT_LAUNCHED.value:
+        raise AutofillStateError(
+            "Autofill inspection or execution is already in progress for this session."
+        )
 
     now = datetime.now(UTC)
     expires_at = session.expires_at
@@ -400,6 +417,246 @@ async def inspect_autofill_session(
     return session
 
 
+def _hydrate_detected_fields(raw_list: list[dict[str, Any]]) -> list[DetectedFormField]:
+    """Reconstruct DetectedFormField dataclasses from persisted inspection JSON."""
+    hydrated: list[DetectedFormField] = []
+    for item in raw_list:
+        options = [
+            FieldOption(value=str(o.get("value", "")), label=str(o.get("label", "")))
+            for o in (item.get("options") or [])
+            if isinstance(o, dict)
+        ]
+        raw_strat = item.get("locator_strategy")
+        strat = (
+            FieldLocatorStrategy(
+                strategy=str(raw_strat.get("strategy", "label")),
+                value=str(raw_strat.get("value", "")),
+                fallback_selectors=list(raw_strat.get("fallback_selectors") or []),
+            )
+            if isinstance(raw_strat, dict)
+            else None
+        )
+        hydrated.append(
+            DetectedFormField(
+                field_key=str(item.get("field_key", "")),
+                field_type=str(item.get("field_type", "text")),
+                label=str(item.get("label", "")),
+                accessible_name=str(item.get("accessible_name", "")),
+                required=bool(item.get("required", False)),
+                name_attr=item.get("name_attr"),
+                id_attr=item.get("id_attr"),
+                autocomplete=item.get("autocomplete"),
+                placeholder=item.get("placeholder"),
+                description=item.get("description"),
+                options=options,
+                accept=item.get("accept"),
+                locator_strategy=strat,
+            )
+        )
+    return hydrated
+
+
+def _hydrate_field_mappings(raw_list: list[dict[str, Any]]) -> list[FieldMappingItem]:
+    """Reconstruct FieldMappingItem dataclasses from persisted inspection JSON."""
+    hydrated: list[FieldMappingItem] = []
+    for item in raw_list:
+        hydrated.append(
+            FieldMappingItem(
+                field_key=str(item.get("field_key", "")),
+                label=str(item.get("label", "")),
+                field_type=str(item.get("field_type", "text")),
+                required=bool(item.get("required", False)),
+                candidate_source=item.get("candidate_source"),
+                mapped_value=item.get("mapped_value"),
+                confidence=str(item.get("confidence", "none")),
+                mapping_status=str(item.get("mapping_status", "unmapped")),
+                requires_review=bool(item.get("requires_review", False)),
+                reason=item.get("reason"),
+            )
+        )
+    return hydrated
+
+
+async def execute_autofill_session(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    user: User,
+    *,
+    overwrite_existing: bool = False,
+    force: bool = False,
+    headless: bool | None = None,
+    resolve_dns: bool = True,
+    upload_dir: str | None = None,
+) -> AutofillSession:
+    """
+    Execute Phase 27.4 automated form population for an already inspected autofill session.
+
+    Guarantees:
+    - Enforces AUTOFILL_ENABLED, session ownership, non-cancelled, non-expired, and inspected state.
+    - Prevents concurrent duplicate executions (409 Conflict when ASSISTANT_LAUNCHED).
+    - Handles repeated execution idempotently when already FIELDS_POPULATED unless force=True.
+    - Re-validates destination URL and checks access barriers prior to populating fields.
+    - Resolves resume strictly from authorized storage with candidate ownership check.
+    - NEVER clicks Submit or triggers final application submission.
+    """
+    if not settings.AUTOFILL_ENABLED:
+        raise AutofillDisabledError(
+            "External application autofill execution is currently disabled in system settings."
+        )
+
+    session = await get_autofill_session_by_id(db, session_id, user)
+
+    if session.status == AutofillSessionStatus.CANCELLED.value:
+        raise AutofillStateError("Cancelled autofill session cannot be executed.")
+    if session.status == AutofillSessionStatus.SUBMITTED_VERIFIED.value:
+        raise AutofillStateError("Submitted autofill session cannot be re-executed.")
+    if session.status == AutofillSessionStatus.ASSISTANT_LAUNCHED.value:
+        raise AutofillStateError(
+            "Autofill execution or inspection is already in progress for this session."
+        )
+
+    now = datetime.now(UTC)
+    expires_at = session.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    if expires_at <= now:
+        raise AutofillStateError(
+            "Autofill session has expired. Please prepare a fresh application session."
+        )
+
+    insp = extract_inspection_snapshot(session.diagnostic_metadata)
+    if not insp or not insp.get("detected_fields"):
+        raise AutofillStateError(
+            "Autofill session must be inspected and have detected form fields before execution."
+        )
+
+    # Idempotent return for repeated calls when already populated (unless force=True)
+    existing_exec = extract_execution_snapshot(session.diagnostic_metadata)
+    if (
+        session.status == AutofillSessionStatus.FIELDS_POPULATED.value
+        and existing_exec
+        and not force
+    ):
+        return session
+
+    # Resolve authorized Resume belonging exclusively to this session's candidate profile
+    resume: Resume | None = None
+    if session.resume_id is not None:
+        res_stmt = select(Resume).where(
+            Resume.id == session.resume_id,
+            Resume.candidate_profile_id == session.candidate_profile_id,
+        )
+        res_query = await db.execute(res_stmt)
+        resume = res_query.scalar_one_or_none()
+        if resume is None:
+            raise ResumeNotFoundError(
+                "Attached resume could not be found or is not owned by your candidate profile."
+            )
+
+    target_page_url = str(insp.get("page_url") or session.target_url)
+    canonical_url, verified_ips = validate_external_application_url(
+        target_page_url,
+        resolve_dns=resolve_dns,
+    )
+
+    detected_fields = _hydrate_detected_fields(list(insp.get("detected_fields") or []))
+    field_mappings = _hydrate_field_mappings(list(insp.get("field_mappings") or []))
+
+    session.status = AutofillSessionStatus.ASSISTANT_LAUNCHED.value
+    session.updated_at = now
+    await db.commit()
+
+    try:
+        async with open_secure_browser_session(
+            headless=headless,
+            resolve_dns=resolve_dns,
+        ) as browser_session:
+            snapshot = await browser_session.navigate(canonical_url)
+            exec_result = await execute_form_fill(
+                browser_session.page,
+                detected_fields=detected_fields,
+                field_mappings=field_mappings,
+                resume=resume,
+                candidate_profile_id=session.candidate_profile_id,
+                overwrite_existing=overwrite_existing,
+                upload_dir=upload_dir,
+            )
+    except AccessRestrictedError as exc:
+        diag = dict(session.diagnostic_metadata or {})
+        diag["execution"] = {
+            "executed_at": datetime.now(UTC).isoformat(),
+            "status": "restricted",
+            "submitted": False,
+            "error_summary": exc.message,
+        }
+        session.diagnostic_metadata = diag
+        session.status = AutofillSessionStatus.AWAITING_CANDIDATE_ACTION.value
+        session.updated_at = datetime.now(UTC)
+        await db.commit()
+        await db.refresh(session)
+        raise
+    except (
+        FormInspectionError,
+        BrowserAutomationError,
+        InvalidURLError,
+        ProhibitedDestinationError,
+        UnsupportedProviderError,
+    ) as exc:
+        diag = dict(session.diagnostic_metadata or {})
+        diag["execution"] = {
+            "executed_at": datetime.now(UTC).isoformat(),
+            "status": "failed",
+            "submitted": False,
+            "error_summary": exc.message,
+        }
+        session.diagnostic_metadata = diag
+        session.status = AutofillSessionStatus.FAILED.value
+        session.updated_at = datetime.now(UTC)
+        await db.commit()
+        await db.refresh(session)
+        raise
+
+    # Respect cancellation if user cancelled while Playwright run was in progress
+    await db.refresh(session)
+    if session.status == AutofillSessionStatus.CANCELLED.value:
+        raise AutofillStateError("Autofill session was cancelled during execution.")
+
+    diag = dict(session.diagnostic_metadata or {})
+    diag["verified_ips"] = verified_ips
+    diag["execution"] = {
+        "executed_at": datetime.now(UTC).isoformat(),
+        "status": "completed",
+        "page_url": snapshot.final_url,
+        "page_title": snapshot.page_title,
+        "summary": exec_result.to_summary_dict(),
+        "resume_attachment": exec_result.resume_attachment.to_dict(),
+        "field_results": [r.to_dict() for r in exec_result.field_results],
+        "submitted": False,
+        "notice": (
+            "Application form fields have been populated for candidate review. "
+            "External application was NOT submitted."
+        ),
+    }
+
+    session.diagnostic_metadata = diag
+    session.status = AutofillSessionStatus.FIELDS_POPULATED.value
+    session.updated_at = datetime.now(UTC)
+    await db.commit()
+    await db.refresh(session)
+
+    logger.info(
+        "[autofill.session] Fill %s (%s): filled=%d verified=%d skipped=%d failed=%d resume=%s",
+        session.id,
+        session.ats_provider,
+        exec_result.filled_count,
+        exec_result.verified_count,
+        exec_result.skipped_count,
+        exec_result.failed_count,
+        exec_result.resume_attachment.status,
+    )
+    return session
+
+
 def build_detected_fields_response(session: AutofillSession) -> DetectedFieldsResponse:
     """Build DetectedFieldsResponse from a persisted AutofillSession."""
     insp = extract_inspection_snapshot(session.diagnostic_metadata)
@@ -500,4 +757,95 @@ def build_autofill_preview_response(session: AutofillSession) -> AutofillPreview
         summary=summary,
         notes=list(insp.get("notes") or []),
         expires_at=session.expires_at,
+    )
+
+
+def build_autofill_execution_response(session: AutofillSession) -> AutofillExecutionResponse:
+    """Build AutofillExecutionResponse from a persisted AutofillSession."""
+    exec_snap = extract_execution_snapshot(session.diagnostic_metadata)
+    raw_summary = exec_snap.get("summary")
+    summary = (
+        ExecutionSummarySchema.model_validate(raw_summary)
+        if isinstance(raw_summary, dict)
+        else ExecutionSummarySchema()
+    )
+    raw_att = exec_snap.get("resume_attachment")
+    attachment = (
+        ResumeAttachmentResultSchema.model_validate(raw_att)
+        if isinstance(raw_att, dict)
+        else ResumeAttachmentResultSchema()
+    )
+    results = [
+        FieldExecutionResultSchema.model_validate(item)
+        for item in exec_snap.get("field_results", [])
+    ]
+    return AutofillExecutionResponse(
+        session_id=session.id,
+        opportunity_id=session.opportunity_id,
+        ats_provider=session.ats_provider,
+        target_url=session.target_url,
+        page_url=exec_snap.get("page_url") or session.target_url,
+        status=session.status,
+        executed_at=exec_snap.get("executed_at"),
+        summary=summary,
+        resume_attachment=attachment,
+        field_results=results,
+        submitted=False,
+        notice=str(
+            exec_snap.get("notice")
+            or (
+                "Application form fields have been populated for candidate review. "
+                "External application was NOT submitted."
+            )
+        ),
+    )
+
+
+def build_execution_field_results_response(
+    session: AutofillSession,
+) -> ExecutionFieldResultsResponse:
+    """Build ExecutionFieldResultsResponse from a persisted AutofillSession."""
+    exec_snap = extract_execution_snapshot(session.diagnostic_metadata)
+    results = [
+        FieldExecutionResultSchema.model_validate(item)
+        for item in exec_snap.get("field_results", [])
+    ]
+    return ExecutionFieldResultsResponse(
+        session_id=session.id,
+        status=session.status,
+        executed_at=exec_snap.get("executed_at"),
+        total=len(results),
+        field_results=results,
+    )
+
+
+def build_execution_summary_response(session: AutofillSession) -> ExecutionSummaryResponse:
+    """Build ExecutionSummaryResponse from a persisted AutofillSession."""
+    exec_snap = extract_execution_snapshot(session.diagnostic_metadata)
+    raw_summary = exec_snap.get("summary")
+    summary = (
+        ExecutionSummarySchema.model_validate(raw_summary)
+        if isinstance(raw_summary, dict)
+        else ExecutionSummarySchema()
+    )
+    raw_att = exec_snap.get("resume_attachment")
+    attachment = (
+        ResumeAttachmentResultSchema.model_validate(raw_att)
+        if isinstance(raw_att, dict)
+        else ResumeAttachmentResultSchema()
+    )
+    return ExecutionSummaryResponse(
+        session_id=session.id,
+        status=session.status,
+        executed_at=exec_snap.get("executed_at"),
+        summary=summary,
+        resume_attachment=attachment,
+        submitted=False,
+        notice=str(
+            exec_snap.get("notice")
+            or (
+                "Application form fields have been populated for candidate review. "
+                "External application was NOT submitted."
+            )
+        ),
     )
