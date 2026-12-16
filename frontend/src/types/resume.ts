@@ -89,3 +89,8 @@ export interface ResumeDetailResponse extends ResumeResponse {
   raw_text?: string | null
   parsed_json?: Record<string, unknown> | null
 }
+
+export interface ResumeListResponse {
+  items: ResumeResponse[]
+  total: number
+}

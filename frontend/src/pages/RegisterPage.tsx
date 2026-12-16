@@ -1,6 +1,6 @@
 import * as React from 'react'
-import { Link } from 'react-router-dom'
-import { Info, Lock, Mail, ShieldCheck } from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
+import { AlertCircle, Loader2, Lock, Mail, ShieldCheck } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -12,16 +12,68 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { useAuth } from '@/contexts/AuthContext'
 
 export function RegisterPage() {
+  const { register, isAuthenticated } = useAuth()
+  const navigate = useNavigate()
+
   const [email, setEmail] = React.useState('')
   const [password, setPassword] = React.useState('')
   const [confirmPassword, setConfirmPassword] = React.useState('')
-  const [submitted, setSubmitted] = React.useState(false)
+  const [isSubmitting, setIsSubmitting] = React.useState(false)
+  const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
 
-  const handleSubmit = (e: React.FormEvent) => {
+  React.useEffect(() => {
+    if (isAuthenticated) {
+      navigate('/dashboard', { replace: true })
+    }
+  }, [isAuthenticated, navigate])
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    setSubmitted(true)
+    setErrorMessage(null)
+
+    const trimmedEmail = email.trim()
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setErrorMessage('Please enter a valid email address.')
+      return
+    }
+
+    if (!password || !password.trim()) {
+      setErrorMessage('Password must not be empty or whitespace-only.')
+      return
+    }
+
+    if (password.length < 8) {
+      setErrorMessage('Password must be at least 8 characters long.')
+      return
+    }
+
+    const utf8ByteLength = new TextEncoder().encode(password).length
+    if (utf8ByteLength > 72) {
+      setErrorMessage('Password cannot exceed 72 UTF-8 bytes.')
+      return
+    }
+
+    if (password !== confirmPassword) {
+      setErrorMessage('Passwords do not match.')
+      return
+    }
+
+    setIsSubmitting(true)
+    try {
+      await register(trimmedEmail, password)
+      navigate('/dashboard', { replace: true })
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to create account. Please try again.'
+      setErrorMessage(msg)
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   return (
@@ -39,20 +91,16 @@ export function RegisterPage() {
 
           <form onSubmit={handleSubmit} noValidate>
             <CardContent className="space-y-4">
-              {/* Notice Banner */}
-              <div className="flex items-start space-x-2.5 rounded-lg border border-blue-500/20 bg-blue-500/10 p-3 text-xs text-blue-700 dark:text-blue-300">
-                <Info className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-                <p>
-                  <strong>Phase 7 Scaffold:</strong> Frontend registration UI is decoupled from the backend during this foundation phase.
-                </p>
-              </div>
-
-              {submitted && (
+              {errorMessage && (
                 <div
-                  role="status"
-                  className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-800 dark:text-emerald-300"
+                  role="alert"
+                  className="flex items-start space-x-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive"
                 >
-                  Registration inputs verified locally. Backend user creation will be connected in a later phase.
+                  <AlertCircle
+                    className="h-4 w-4 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <span>{errorMessage}</span>
                 </div>
               )}
 
@@ -72,6 +120,7 @@ export function RegisterPage() {
                     placeholder="name@example.com"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
+                    disabled={isSubmitting}
                     required
                   />
                   <Mail
@@ -97,6 +146,7 @@ export function RegisterPage() {
                     placeholder="Minimum 8 characters"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
+                    disabled={isSubmitting}
                     required
                   />
                   <Lock
@@ -122,6 +172,7 @@ export function RegisterPage() {
                     placeholder="Re-enter password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
+                    disabled={isSubmitting}
                     required
                   />
                   <ShieldCheck
@@ -143,8 +194,22 @@ export function RegisterPage() {
             </CardContent>
 
             <CardFooter className="flex flex-col space-y-4">
-              <Button type="submit" className="w-full font-semibold">
-                Create Account
+              <Button
+                type="submit"
+                className="w-full font-semibold"
+                disabled={isSubmitting}
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2
+                      className="mr-2 h-4 w-4 animate-spin"
+                      aria-hidden="true"
+                    />
+                    Creating Account...
+                  </>
+                ) : (
+                  'Create Account'
+                )}
               </Button>
               <p className="text-center text-xs text-muted-foreground">
                 Already have an account?{' '}

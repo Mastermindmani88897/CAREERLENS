@@ -1,10 +1,14 @@
 /**
  * Resume API service for Phase 11.
- * Handles resume uploads, deterministic parsed-result retrieval,
+ * Handles resume uploads, listing, deterministic parsed-result retrieval,
  * and client-side validation rules.
  */
 
-import type { ResumeDetailResponse, ResumeResponse } from '@/types/resume'
+import type {
+  ResumeDetailResponse,
+  ResumeListResponse,
+  ResumeResponse,
+} from '@/types/resume'
 
 export const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024 // 10 MB
 export const ALLOWED_EXTENSIONS = ['.pdf', '.docx', '.txt']
@@ -17,6 +21,16 @@ export const ALLOWED_MIME_TYPES = [
 export interface FileValidationResult {
   isValid: boolean
   error?: string
+}
+
+export class ResumeError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ResumeError'
+    this.status = status
+  }
 }
 
 /**
@@ -47,7 +61,8 @@ export function validateResumeFile(file: File): FileValidationResult {
   if (!hasValidExt) {
     return {
       isValid: false,
-      error: 'Unsupported file format. Please upload a PDF (.pdf), Word document (.docx), or plain text (.txt) file.',
+      error:
+        'Unsupported file format. Please upload a PDF (.pdf), Word document (.docx), or plain text (.txt) file.',
     }
   }
 
@@ -63,6 +78,11 @@ async function parseErrorMessage(response: Response): Promise<string> {
     if (data && typeof data.detail === 'string') {
       return data.detail
     }
+    if (data && Array.isArray(data.detail)) {
+      return data.detail
+        .map((err: { msg?: string }) => err.msg || 'Validation error')
+        .join(', ')
+    }
     if (data && typeof data.message === 'string') {
       return data.message
     }
@@ -70,8 +90,11 @@ async function parseErrorMessage(response: Response): Promise<string> {
     // Non-JSON response
   }
 
+  if (response.status === 400) {
+    return 'Invalid resume file. Please check file format and contents.'
+  }
   if (response.status === 401) {
-    return 'Authentication required. Please sign in to upload your resume.'
+    return 'Authentication required. Please sign in to upload or view resumes.'
   }
   if (response.status === 413) {
     return 'Uploaded file exceeds the maximum allowed size (10 MB).'
@@ -82,11 +105,11 @@ async function parseErrorMessage(response: Response): Promise<string> {
   if (response.status >= 500) {
     return 'Server error while parsing resume. Please try again later.'
   }
-  return `Upload request failed with status ${response.status}.`
+  return `Resume request failed with status ${response.status}.`
 }
 
 /**
- * Upload resume file to the authenticated backend endpoint.
+ * Upload resume file to the authenticated backend endpoint (POST /api/v1/resumes).
  */
 export async function uploadResume(
   file: File,
@@ -106,7 +129,7 @@ export async function uploadResume(
     headers.Authorization = `Bearer ${authToken}`
   }
 
-  const response = await fetch('/api/v1/resumes/upload', {
+  const response = await fetch('/api/v1/resumes', {
     method: 'POST',
     headers,
     body: formData,
@@ -114,14 +137,39 @@ export async function uploadResume(
 
   if (!response.ok) {
     const errorMessage = await parseErrorMessage(response)
-    throw new Error(errorMessage)
+    throw new ResumeError(errorMessage, response.status)
   }
 
   return response.json()
 }
 
 /**
- * Retrieve parsed resume details by ID.
+ * List previously uploaded resumes for the authenticated user (GET /api/v1/resumes).
+ */
+export async function listResumes(token?: string): Promise<ResumeListResponse> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  }
+  const authToken = token || localStorage.getItem('access_token')
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`
+  }
+
+  const response = await fetch('/api/v1/resumes', {
+    method: 'GET',
+    headers,
+  })
+
+  if (!response.ok) {
+    const errorMessage = await parseErrorMessage(response)
+    throw new ResumeError(errorMessage, response.status)
+  }
+
+  return response.json()
+}
+
+/**
+ * Retrieve parsed resume details by ID (GET /api/v1/resumes/{resume_id}).
  */
 export async function getResume(
   resumeId: string,
@@ -133,14 +181,14 @@ export async function getResume(
     headers.Authorization = `Bearer ${authToken}`
   }
 
-  const response = await fetch(`/api/v1/resumes/${resumeId}`, {
+  const response = await fetch(`/api/v1/resumes/${encodeURIComponent(resumeId)}`, {
     method: 'GET',
     headers,
   })
 
   if (!response.ok) {
     const errorMessage = await parseErrorMessage(response)
-    throw new Error(errorMessage)
+    throw new ResumeError(errorMessage, response.status)
   }
 
   return response.json()

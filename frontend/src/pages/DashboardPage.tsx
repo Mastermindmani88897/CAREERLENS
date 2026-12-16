@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   Award,
   Bookmark,
@@ -8,6 +8,7 @@ import {
   Compass,
   Layers,
   LogIn,
+  RefreshCw,
   Sparkles,
   Upload,
 } from 'lucide-react'
@@ -32,6 +33,10 @@ import {
   listApplications,
   updateApplicationStatus,
 } from '@/services/applicationService'
+import {
+  getRecommendations,
+  RecommendationError,
+} from '@/services/recommendationService'
 import type {
   ApplicationFilterParams,
   ApplicationResponse,
@@ -39,11 +44,19 @@ import type {
 } from '@/types/application'
 
 export function DashboardPage() {
+  const navigate = useNavigate()
+
   const [applications, setApplications] = useState<ApplicationResponse[]>([])
   const [totalCount, setTotalCount] = useState<number>(0)
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const [error, setError] = useState<string | null>(null)
   const [isUnauthenticated, setIsUnauthenticated] = useState<boolean>(false)
+
+  // Live recommendation metrics state
+  const [recommendedCount, setRecommendedCount] = useState<number | null>(null)
+  const [recsLoading, setRecsLoading] = useState<boolean>(false)
+  const [recsError, setRecsError] = useState<string | null>(null)
+  const [recsProfileIncomplete, setRecsProfileIncomplete] = useState<boolean>(false)
 
   const [filters, setFilters] = useState<ApplicationFilterParams>({
     status: 'all',
@@ -90,9 +103,53 @@ export function DashboardPage() {
     }
   }, [filters])
 
+  const fetchRecommendationSummary = useCallback(async () => {
+    const token = localStorage.getItem('access_token')
+    if (!token) {
+      setRecommendedCount(0)
+      setRecsLoading(false)
+      setRecsError(null)
+      setRecsProfileIncomplete(false)
+      return
+    }
+
+    setRecsLoading(true)
+    setRecsError(null)
+    setRecsProfileIncomplete(false)
+    try {
+      const recRes = await getRecommendations({ page: 1, page_size: 1 }, token)
+      setRecommendedCount(recRes.total)
+    } catch (err: unknown) {
+      if (err instanceof RecommendationError) {
+        if (err.status === 401) {
+          setIsUnauthenticated(true)
+          setRecommendedCount(0)
+        } else if (err.status === 400 || err.status === 404) {
+          setRecsProfileIncomplete(true)
+          setRecommendedCount(0)
+        } else {
+          setRecsError(err.message)
+          setRecommendedCount(null)
+        }
+      } else if (err instanceof Error) {
+        setRecsError(err.message)
+        setRecommendedCount(null)
+      } else {
+        setRecsError('Unable to load recommendation metrics.')
+        setRecommendedCount(null)
+      }
+    } finally {
+      setRecsLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
-    fetchApplications()
+    void fetchApplications()
   }, [fetchApplications])
+
+  useEffect(() => {
+    void fetchRecommendationSummary()
+  }, [fetchRecommendationSummary])
 
   const handleUpdateStatus = async (
     applicationId: string,
@@ -128,30 +185,56 @@ export function DashboardPage() {
   const offerCount = allApps.filter((a) => a.status === 'offer').length
   const savedCount = allApps.filter((a) => a.status === 'saved').length
 
+  const recommendedValue = (() => {
+    if (isUnauthenticated) return '0'
+    if (recsLoading) return '...'
+    if (recsError) return '—'
+    return String(recommendedCount ?? 0)
+  })()
+
+  const recommendedChange = (() => {
+    if (isUnauthenticated) return 'Sign in to view matches'
+    if (recsLoading) return 'Loading recommendations...'
+    if (recsError) return 'Could not load matches'
+    if (recsProfileIncomplete) return 'Complete profile to unlock'
+    if ((recommendedCount ?? 0) === 0) return 'No matches found yet'
+    return recommendedCount === 1
+      ? '1 recommended role'
+      : `${recommendedCount} recommended roles`
+  })()
+
   const stats = [
     {
       label: 'Recommended Matches',
-      value: '18',
-      change: 'Explore new roles',
+      value: recommendedValue,
+      change: recommendedChange,
       icon: <Sparkles className="h-5 w-5 text-primary" aria-hidden="true" />,
+      testId: 'stat-recommended-matches',
+      hasRecsError: Boolean(recsError && !isUnauthenticated),
     },
     {
       label: 'Active Applications',
       value: isUnauthenticated ? '0' : String(activeCount),
       change: activeCount === 1 ? '1 in progress' : `${activeCount} in progress`,
       icon: <Briefcase className="h-5 w-5 text-blue-500" aria-hidden="true" />,
+      testId: 'stat-active-applications',
+      hasRecsError: false,
     },
     {
       label: 'Interview Pipeline',
       value: isUnauthenticated ? '0' : String(interviewCount),
       change: interviewCount === 1 ? '1 active round' : `${interviewCount} active rounds`,
       icon: <CalendarCheck className="h-5 w-5 text-amber-500" aria-hidden="true" />,
+      testId: 'stat-interview-pipeline',
+      hasRecsError: false,
     },
     {
       label: 'Offers Received',
       value: isUnauthenticated ? '0' : String(offerCount),
       change: offerCount === 1 ? '1 offer' : `${offerCount} offers`,
       icon: <Award className="h-5 w-5 text-emerald-500" aria-hidden="true" />,
+      testId: 'stat-offers-received',
+      hasRecsError: false,
     },
   ]
 
@@ -191,8 +274,8 @@ export function DashboardPage() {
 
       {/* Stats Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {stats.map((stat, idx) => (
-          <Card key={idx}>
+        {stats.map((stat) => (
+          <Card key={stat.label} data-testid={stat.testId}>
             <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
               <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 {stat.label}
@@ -203,9 +286,20 @@ export function DashboardPage() {
               <div className="text-2xl font-extrabold text-foreground">
                 {stat.value}
               </div>
-              <p className="text-xs text-muted-foreground mt-1 flex items-center">
-                {stat.change}
-              </p>
+              <div className="text-xs text-muted-foreground mt-1 flex items-center justify-between gap-2">
+                <span>{stat.change}</span>
+                {stat.hasRecsError && (
+                  <button
+                    type="button"
+                    onClick={() => void fetchRecommendationSummary()}
+                    className="inline-flex items-center gap-1 text-primary hover:underline font-medium"
+                    aria-label="Refresh recommendations count"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    Refresh
+                  </button>
+                )}
+              </div>
             </CardContent>
           </Card>
         ))}
@@ -305,7 +399,7 @@ export function DashboardPage() {
                     description="You haven't saved or applied to any opportunities yet. Browse recommended opportunities to begin tracking your applications."
                     actionLabel="Explore Opportunities"
                     onAction={() => {
-                      window.location.href = '/opportunities'
+                      navigate('/opportunities')
                     }}
                     className="p-8"
                   />

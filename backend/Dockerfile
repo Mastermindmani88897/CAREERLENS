@@ -72,12 +72,12 @@ COPY --chown=careerlens:careerlens pyproject.toml /app/pyproject.toml
 # Switch to non-root execution
 USER careerlens
 
-# Expose internal backend application port
+# Expose internal backend application port (default 8000 for Compose; Render injects PORT)
 EXPOSE 8000
 
-# Container health probe
+# Container health probe using consistent effective port
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD curl -f http://localhost:8000/health || exit 1
+    CMD curl -f "http://localhost:${PORT:-8000}/health" || exit 1
 
-# Default entrypoint runs FastAPI with Uvicorn
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Default entrypoint runs FastAPI with Uvicorn on effective port
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

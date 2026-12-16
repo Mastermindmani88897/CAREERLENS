@@ -1,12 +1,15 @@
 import * as React from 'react'
-import { Link, NavLink } from 'react-router-dom'
-import { Compass, Menu, X } from 'lucide-react'
+import { Link, NavLink, useNavigate } from 'react-router-dom'
+import { Compass, LogOut, Menu, User, X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { useAuth } from '@/contexts/AuthContext'
 import { cn } from '@/lib/utils'
 
 export function Navbar() {
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false)
+  const { isAuthenticated, user, logout } = useAuth()
+  const navigate = useNavigate()
 
   const navLinks = [
     { to: '/', label: 'Home' },
@@ -18,6 +21,12 @@ export function Navbar() {
   ]
 
   const closeMobileMenu = () => setMobileMenuOpen(false)
+
+  const handleLogout = () => {
+    logout()
+    closeMobileMenu()
+    navigate('/login')
+  }
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-border/80 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
@@ -59,14 +68,39 @@ export function Navbar() {
 
         {/* Desktop Auth CTA */}
         <div className="hidden md:flex items-center space-x-3">
-          <Link to="/login">
-            <Button variant="ghost" size="sm">
-              Sign In
-            </Button>
-          </Link>
-          <Link to="/register">
-            <Button size="sm">Get Started</Button>
-          </Link>
+          {isAuthenticated ? (
+            <>
+              {user?.email && (
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/50 px-3 py-1 text-xs font-medium text-foreground max-w-[200px] truncate"
+                  title={user.email}
+                >
+                  <User className="h-3.5 w-3.5 text-primary shrink-0" aria-hidden="true" />
+                  <span className="truncate">{user.email}</span>
+                </span>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleLogout}
+                data-testid="logout-button"
+              >
+                <LogOut className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                Sign Out
+              </Button>
+            </>
+          ) : (
+            <>
+              <Link to="/login">
+                <Button variant="ghost" size="sm">
+                  Sign In
+                </Button>
+              </Link>
+              <Link to="/register">
+                <Button size="sm">Get Started</Button>
+              </Link>
+            </>
+          )}
         </div>
 
         {/* Mobile Menu Toggle Button */}
@@ -113,18 +147,38 @@ export function Navbar() {
             ))}
           </nav>
           <div className="flex flex-col space-y-2 pt-4 border-t border-border">
-            <Link to="/login" onClick={closeMobileMenu} className="w-full">
-              <Button variant="outline" className="w-full justify-center">
-                Sign In
-              </Button>
-            </Link>
-            <Link to="/register" onClick={closeMobileMenu} className="w-full">
-              <Button className="w-full justify-center">Get Started</Button>
-            </Link>
+            {isAuthenticated ? (
+              <>
+                {user?.email && (
+                  <div className="px-3 py-1.5 text-xs font-medium text-muted-foreground flex items-center gap-1.5">
+                    <User className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                    <span className="truncate">{user.email}</span>
+                  </div>
+                )}
+                <Button
+                  variant="outline"
+                  className="w-full justify-center"
+                  onClick={handleLogout}
+                >
+                  <LogOut className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                  Sign Out
+                </Button>
+              </>
+            ) : (
+              <>
+                <Link to="/login" onClick={closeMobileMenu} className="w-full">
+                  <Button variant="outline" className="w-full justify-center">
+                    Sign In
+                  </Button>
+                </Link>
+                <Link to="/register" onClick={closeMobileMenu} className="w-full">
+                  <Button className="w-full justify-center">Get Started</Button>
+                </Link>
+              </>
+            )}
           </div>
         </div>
       )}
-
     </header>
   )
 }

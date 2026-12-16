@@ -11,7 +11,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 
@@ -22,6 +22,7 @@ import { StatusTransitionModal } from '@/components/applications/StatusTransitio
 import { DashboardPage } from '@/pages/DashboardPage'
 import { OpportunityDetailPage } from '@/pages/OpportunityDetailPage'
 import * as applicationService from '@/services/applicationService'
+import * as recommendationService from '@/services/recommendationService'
 import * as matchingService from '@/services/matchingService'
 import * as opportunityService from '@/services/opportunityService'
 import {
@@ -405,6 +406,13 @@ describe('DashboardPage Application Tracking Dashboard', () => {
     vi.spyOn(applicationService, 'listApplications').mockRejectedValue(
       new Error('Failed to connect to application tracking backend.')
     )
+    vi.spyOn(recommendationService, 'getRecommendations').mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 1,
+      total_pages: 0,
+    })
 
     render(
       <MemoryRouter>
@@ -419,6 +427,47 @@ describe('DashboardPage Application Tracking Dashboard', () => {
       screen.getByText('Failed to connect to application tracking backend.')
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
+  })
+
+  it('fetches live recommendation count and handles empty and error states without hardcoded values', async () => {
+    localStorage.setItem('access_token', 'valid-token')
+    vi.spyOn(applicationService, 'listApplications').mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 50,
+      total_pages: 0,
+    })
+    const recSpy = vi
+      .spyOn(recommendationService, 'getRecommendations')
+      .mockRejectedValueOnce(new Error('Recommendations temporarily down'))
+      .mockResolvedValueOnce({
+        items: [],
+        total: 7,
+        page: 1,
+        page_size: 1,
+        total_pages: 7,
+      })
+
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText('Could not load matches')).toBeInTheDocument()
+    expect(screen.queryByText('18')).not.toBeInTheDocument()
+
+    const refreshBtn = screen.getByRole('button', {
+      name: /Refresh recommendations count/i,
+    })
+    fireEvent.click(refreshBtn)
+
+    await waitFor(() => {
+      expect(recSpy).toHaveBeenCalledTimes(2)
+      expect(screen.getByText('7')).toBeInTheDocument()
+    })
+    expect(screen.getByText('7 recommended roles')).toBeInTheDocument()
   })
 })
 

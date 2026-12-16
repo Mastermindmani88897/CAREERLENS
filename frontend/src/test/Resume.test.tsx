@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ResumeExtractionPreview } from '@/components/resume/ResumeExtractionPreview'
 import { ResumeUploadCard } from '@/components/resume/ResumeUploadCard'
 import { ResumePage } from '@/pages/ResumePage'
+import * as profileService from '@/services/profileService'
 import * as resumeService from '@/services/resumeService'
 import { renderWithRouter } from '@/test/test-utils'
+import type { ProfileSyncResult } from '@/types/profile'
 import type { ResumeResponse } from '@/types/resume'
 
 const mockParsedResume: ResumeResponse = {
@@ -386,6 +388,105 @@ describe('Phase 11 Resume Components and Pipeline', () => {
         })
       ).toBeInTheDocument()
       expect(screen.getAllByText('Jordan Lee').length).toBeGreaterThanOrEqual(1)
+    })
+
+    it('12. lists previously uploaded resumes, allows selection, and syncs to profile', async () => {
+      localStorage.setItem('access_token', 'valid.jwt.token')
+      const secondResume: ResumeResponse = {
+        ...mockParsedResume,
+        id: 'e5555555-5555-5555-5555-555555555555',
+        filename: 'second_resume.pdf',
+        parsed_data: {
+          ...mockParsedResume.parsed_data!,
+          contact: {
+            ...mockParsedResume.parsed_data!.contact,
+            full_name: 'Alex Morgan',
+          },
+        },
+      }
+
+      vi.spyOn(resumeService, 'listResumes').mockResolvedValueOnce({
+        items: [mockParsedResume, secondResume],
+        total: 2,
+      })
+
+      const syncResult: ProfileSyncResult = {
+        profile_id: 'prof-1',
+        resume_id: secondResume.id,
+        fields_updated: ['full_name'],
+        skills_added: 2,
+        educations_added: 1,
+        experiences_added: 1,
+        projects_added: 0,
+        certifications_added: 0,
+        preserved_fields: [],
+        message: 'Profile synchronized successfully.',
+      }
+      const syncSpy = vi
+        .spyOn(profileService, 'syncProfileFromResume')
+        .mockResolvedValueOnce(syncResult)
+
+      renderWithRouter(<ResumePage />)
+
+      expect(await screen.findByTestId('uploaded-resumes-card')).toBeInTheDocument()
+      expect(screen.getByText('Uploaded Resumes (2)')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByTestId(`resume-item-${secondResume.id}`))
+      expect((await screen.findAllByText('Alex Morgan')).length).toBeGreaterThanOrEqual(1)
+
+      fireEvent.click(screen.getByTestId('resume-page-sync-btn'))
+      expect(
+        await screen.findByTestId('resume-page-sync-success')
+      ).toBeInTheDocument()
+      expect(syncSpy).toHaveBeenCalledWith(secondResume.id)
+      localStorage.clear()
+    })
+  })
+
+  describe('resumeService API endpoint contracts', () => {
+    it('13. uploadResume posts FormData to /api/v1/resumes (not /upload)', async () => {
+      localStorage.setItem('access_token', 'jwt.abc')
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(JSON.stringify(mockParsedResume), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+
+      const file = new File(['resume body'], 'cv.pdf', {
+        type: 'application/pdf',
+      })
+      const result = await resumeService.uploadResume(file)
+
+      expect(result.id).toBe(mockParsedResume.id)
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/resumes',
+        expect.objectContaining({
+          method: 'POST',
+          headers: { Authorization: 'Bearer jwt.abc' },
+        })
+      )
+      localStorage.clear()
+    })
+
+    it('14. listResumes fetches GET /api/v1/resumes', async () => {
+      localStorage.setItem('access_token', 'jwt.abc')
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [mockParsedResume], total: 1 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+
+      const res = await resumeService.listResumes()
+      expect(res.total).toBe(1)
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/resumes',
+        expect.objectContaining({
+          method: 'GET',
+        })
+      )
+      localStorage.clear()
     })
   })
 })

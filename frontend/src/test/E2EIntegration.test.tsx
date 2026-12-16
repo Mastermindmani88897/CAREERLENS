@@ -19,6 +19,7 @@ import { OpportunityDetailPage } from '@/pages/OpportunityDetailPage'
 import * as applicationService from '@/services/applicationService'
 import * as matchingService from '@/services/matchingService'
 import * as opportunityService from '@/services/opportunityService'
+import * as recommendationService from '@/services/recommendationService'
 import type { ApplicationResponse } from '@/types/application'
 import type { MatchResponse, ScoreBreakdown } from '@/types/matching'
 import type { OpportunityDetail } from '@/types/opportunity'
@@ -246,6 +247,13 @@ describe('End-to-End User Journeys and Acceptance Testing', () => {
   })
 
   it('Journey 2: Dashboard renders counters, filters applications, and performs status transition with audit note', async () => {
+    vi.spyOn(recommendationService, 'getRecommendations').mockResolvedValue({
+      items: [],
+      total: 12,
+      page: 1,
+      page_size: 1,
+      total_pages: 12,
+    })
     vi.spyOn(applicationService, 'listApplications').mockResolvedValue({
       items: [mockSavedApp],
       total: 1,

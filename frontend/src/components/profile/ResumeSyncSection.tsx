@@ -17,7 +17,9 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { listResumes } from '@/services/resumeService'
 import type { ProfileSyncResult } from '@/types/profile'
+import type { ResumeResponse } from '@/types/resume'
 
 interface ResumeSyncSectionProps {
   onSync: (resumeId: string) => Promise<ProfileSyncResult>
@@ -25,9 +27,28 @@ interface ResumeSyncSectionProps {
 
 export function ResumeSyncSection({ onSync }: ResumeSyncSectionProps) {
   const [resumeId, setResumeId] = React.useState('')
+  const [availableResumes, setAvailableResumes] = React.useState<ResumeResponse[]>([])
   const [isSyncing, setIsSyncing] = React.useState(false)
   const [syncResult, setSyncResult] = React.useState<ProfileSyncResult | null>(null)
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null)
+
+  React.useEffect(() => {
+    const token = localStorage.getItem('access_token')
+    if (!token) return
+    let mounted = true
+    listResumes(token)
+      .then((res) => {
+        if (mounted) {
+          setAvailableResumes(res.items)
+        }
+      })
+      .catch(() => {
+        // Non-blocking: manual Resume ID input remains available
+      })
+    return () => {
+      mounted = false
+    }
+  }, [])
 
   const handleSyncSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -90,6 +111,27 @@ export function ResumeSyncSection({ onSync }: ResumeSyncSectionProps) {
         )}
 
         <form onSubmit={handleSyncSubmit} className="space-y-3" data-testid="resume-sync-form">
+          {availableResumes.length > 0 && (
+            <div className="space-y-1">
+              <label htmlFor="sync-resume-select" className="text-xs font-semibold text-foreground">
+                Select Uploaded Resume
+              </label>
+              <select
+                id="sync-resume-select"
+                value={resumeId}
+                onChange={(e) => setResumeId(e.target.value)}
+                className="w-full h-9 rounded-md border border-input bg-background px-3 py-1 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <option value="">-- Choose an uploaded resume --</option>
+                {availableResumes.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.filename} ({r.file_type.toUpperCase()} - {new Date(r.created_at).toLocaleDateString()})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row gap-3">
             <div className="flex-1 space-y-1">
               <label htmlFor="sync-resume-id" className="text-xs font-semibold text-foreground">

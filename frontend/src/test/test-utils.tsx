@@ -2,14 +2,16 @@ import * as React from 'react'
 import { render, type RenderOptions } from '@testing-library/react'
 import { MemoryRouter, type MemoryRouterProps } from 'react-router-dom'
 
+import { AuthProvider } from '@/contexts/AuthContext'
+
 export interface ExtendedRenderOptions extends Omit<RenderOptions, 'wrapper'> {
   initialEntries?: MemoryRouterProps['initialEntries']
   routerOptions?: Omit<MemoryRouterProps, 'children'>
 }
 
 /**
- * Custom render helper that automatically wraps component with MemoryRouter.
- * Used for testing pages and components relying on React Router navigation or links.
+ * Custom render helper that automatically wraps component with AuthProvider and MemoryRouter.
+ * Used for testing pages and components relying on React Router navigation or auth context.
  */
 export function renderWithRouter(
   ui: React.ReactElement,
@@ -21,9 +23,11 @@ export function renderWithRouter(
 ) {
   function Wrapper({ children }: { children: React.ReactNode }) {
     return (
-      <MemoryRouter initialEntries={initialEntries} {...routerOptions}>
-        {children}
-      </MemoryRouter>
+      <AuthProvider>
+        <MemoryRouter initialEntries={initialEntries} {...routerOptions}>
+          {children}
+        </MemoryRouter>
+      </AuthProvider>
     )
   }
 

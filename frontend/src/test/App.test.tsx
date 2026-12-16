@@ -1,10 +1,19 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from '@/App'
+import * as applicationService from '@/services/applicationService'
+import * as authService from '@/services/authService'
+import * as profileService from '@/services/profileService'
+import * as recommendationService from '@/services/recommendationService'
 
 describe('CareerLens Application Shell & Routing', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    localStorage.clear()
+    window.history.pushState({}, '', '/')
+  })
   it('renders application brand in navbar', () => {
     render(<App />)
     const brandElements = screen.getAllByText(/CareerLens/i)
@@ -69,7 +78,7 @@ describe('CareerLens Application Shell & Routing', () => {
     expect(screen.getByLabelText(/Confirm Password/i)).toBeInTheDocument()
   })
 
-  it('navigates to dashboard and displays match overview', async () => {
+  it('redirects unauthenticated dashboard access to login page', async () => {
     const user = userEvent.setup()
     render(<App />)
 
@@ -79,7 +88,48 @@ describe('CareerLens Application Shell & Routing', () => {
     await user.click(dashboardLink)
 
     expect(
-      screen.getByRole('heading', { name: /Career Intelligence Dashboard/i })
+      await screen.findByRole('heading', { name: /Sign In to CareerLens/i })
+    ).toBeInTheDocument()
+    expect(screen.getByText(/Please sign in to access/i)).toBeInTheDocument()
+  })
+
+  it('navigates to dashboard when authenticated and displays match overview', async () => {
+    localStorage.setItem('access_token', 'valid.jwt.token')
+    vi.spyOn(authService, 'getCurrentUser').mockResolvedValue({
+      id: 'user-1',
+      email: 'candidate@careerlens.dev',
+      is_active: true,
+      is_admin: false,
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-01T00:00:00Z',
+    })
+    vi.spyOn(applicationService, 'listApplications').mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 50,
+      total_pages: 0,
+    })
+    vi.spyOn(recommendationService, 'getRecommendations').mockResolvedValue({
+      items: [],
+      total: 4,
+      page: 1,
+      page_size: 1,
+      total_pages: 0,
+    })
+
+    const user = userEvent.setup()
+    render(<App />)
+
+    const dashboardLink = screen.getAllByRole('link', {
+      name: /Dashboard/i,
+    })[0]
+    await user.click(dashboardLink)
+
+    expect(
+      await screen.findByRole('heading', {
+        name: /Career Intelligence Dashboard/i,
+      })
     ).toBeInTheDocument()
     expect(screen.getByText(/Recommended Matches/i)).toBeInTheDocument()
     expect(screen.getByText(/Active Applications/i)).toBeInTheDocument()
@@ -98,7 +148,20 @@ describe('CareerLens Application Shell & Routing', () => {
     ).toBeInTheDocument()
   })
 
-  it('navigates to profile page via navigation link', async () => {
+  it('navigates to profile page when authenticated', async () => {
+    localStorage.setItem('access_token', 'valid.jwt.token')
+    vi.spyOn(authService, 'getCurrentUser').mockResolvedValue({
+      id: 'user-1',
+      email: 'candidate@careerlens.dev',
+      is_active: true,
+      is_admin: false,
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-01T00:00:00Z',
+    })
+    vi.spyOn(profileService, 'getMyProfile').mockRejectedValue(
+      new Error('Profile load deferred')
+    )
+
     const user = userEvent.setup()
     render(<App />)
 
@@ -113,7 +176,24 @@ describe('CareerLens Application Shell & Routing', () => {
     ).toBeInTheDocument()
   })
 
-  it('navigates to recommendations page via navigation link', async () => {
+  it('navigates to recommendations page when authenticated', async () => {
+    localStorage.setItem('access_token', 'valid.jwt.token')
+    vi.spyOn(authService, 'getCurrentUser').mockResolvedValue({
+      id: 'user-1',
+      email: 'candidate@careerlens.dev',
+      is_active: true,
+      is_admin: false,
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-01T00:00:00Z',
+    })
+    vi.spyOn(recommendationService, 'getRecommendations').mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 12,
+      total_pages: 0,
+    })
+
     const user = userEvent.setup()
     render(<App />)
 
@@ -124,7 +204,7 @@ describe('CareerLens Application Shell & Routing', () => {
     await user.click(recLinks[0])
 
     expect(
-      screen.getByRole('heading', { name: /Personalized Recommendations/i })
+      await screen.findByRole('heading', { name: /Personalized Recommendations/i })
     ).toBeInTheDocument()
   })
 

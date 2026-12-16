@@ -1,6 +1,6 @@
 import * as React from 'react'
-import { Link } from 'react-router-dom'
-import { Info, Lock, Mail } from 'lucide-react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { AlertCircle, Loader2, Lock, Mail } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -12,15 +12,64 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { useAuth } from '@/contexts/AuthContext'
+
+interface LocationState {
+  from?: {
+    pathname?: string
+    search?: string
+  }
+}
 
 export function LoginPage() {
+  const { login, isAuthenticated } = useAuth()
+  const navigate = useNavigate()
+  const location = useLocation()
+
   const [email, setEmail] = React.useState('')
   const [password, setPassword] = React.useState('')
-  const [submitted, setSubmitted] = React.useState(false)
+  const [isSubmitting, setIsSubmitting] = React.useState(false)
+  const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const state = location.state as LocationState | null
+  const redirectTarget =
+    state?.from?.pathname && state.from.pathname !== '/login'
+      ? `${state.from.pathname}${state.from.search || ''}`
+      : '/dashboard'
+
+  React.useEffect(() => {
+    if (isAuthenticated) {
+      navigate(redirectTarget, { replace: true })
+    }
+  }, [isAuthenticated, navigate, redirectTarget])
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    setSubmitted(true)
+    setErrorMessage(null)
+
+    const trimmedEmail = email.trim()
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setErrorMessage('Please enter a valid email address.')
+      return
+    }
+    if (!password) {
+      setErrorMessage('Please enter your password.')
+      return
+    }
+
+    setIsSubmitting(true)
+    try {
+      await login(trimmedEmail, password)
+      navigate(redirectTarget, { replace: true })
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to sign in. Please verify your credentials and try again.'
+      setErrorMessage(msg)
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   return (
@@ -38,20 +87,26 @@ export function LoginPage() {
 
           <form onSubmit={handleSubmit} noValidate>
             <CardContent className="space-y-4">
-              {/* Notice Banner */}
-              <div className="flex items-start space-x-2.5 rounded-lg border border-blue-500/20 bg-blue-500/10 p-3 text-xs text-blue-700 dark:text-blue-300">
-                <Info className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-                <p>
-                  <strong>Phase 7 Scaffold:</strong> Backend authentication was completed and tested in Phase 5. Frontend API integration will be activated in a subsequent roadmap phase.
-                </p>
-              </div>
-
-              {submitted && (
+              {state?.from?.pathname && (
                 <div
                   role="status"
-                  className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-800 dark:text-emerald-300"
+                  className="rounded-lg border border-blue-500/20 bg-blue-500/10 p-3 text-xs text-blue-700 dark:text-blue-300"
                 >
-                  Form validation successful in scaffold mode. Backend API calls are intentionally decoupled during Phase 7.
+                  Please sign in to access{' '}
+                  <span className="font-semibold">{state.from.pathname}</span>.
+                </div>
+              )}
+
+              {errorMessage && (
+                <div
+                  role="alert"
+                  className="flex items-start space-x-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive"
+                >
+                  <AlertCircle
+                    className="h-4 w-4 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <span>{errorMessage}</span>
                 </div>
               )}
 
@@ -71,6 +126,7 @@ export function LoginPage() {
                     placeholder="name@example.com"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
+                    disabled={isSubmitting}
                     required
                   />
                   <Mail
@@ -98,6 +154,7 @@ export function LoginPage() {
                     placeholder="••••••••"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
+                    disabled={isSubmitting}
                     required
                   />
                   <Lock
@@ -109,11 +166,25 @@ export function LoginPage() {
             </CardContent>
 
             <CardFooter className="flex flex-col space-y-4">
-              <Button type="submit" className="w-full font-semibold">
-                Sign In
+              <Button
+                type="submit"
+                className="w-full font-semibold"
+                disabled={isSubmitting}
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2
+                      className="mr-2 h-4 w-4 animate-spin"
+                      aria-hidden="true"
+                    />
+                    Signing In...
+                  </>
+                ) : (
+                  'Sign In'
+                )}
               </Button>
               <p className="text-center text-xs text-muted-foreground">
-                Don't have an account?{' '}
+                Don&apos;t have an account?{' '}
                 <Link
                   to="/register"
                   className="font-medium text-primary hover:underline"
