@@ -110,11 +110,11 @@ def build_opportunity_embedding_text(
         val = edu_req.value if hasattr(edu_req, "value") else str(edu_req)
         parts.append(f"Education: {normalize_whitespace(val)}")
 
-    # 4. Skills (sorted deterministically)
+    # 4. Skills (sorted deterministically; merge OpportunitySkill rows + ARRAY columns)
     active_skills = skills if skills is not None else getattr(opportunity, "skills", [])
+    req_skills: list[str] = []
+    pref_skills: list[str] = []
     if active_skills:
-        req_skills: list[str] = []
-        pref_skills: list[str] = []
         for s in active_skills:
             s_name = getattr(s, "skill_name", "")
             if not s_name:
@@ -125,12 +125,22 @@ def build_opportunity_embedding_text(
             else:
                 pref_skills.append(normalize_whitespace(s_name))
 
-        if req_skills:
-            sorted_req = sorted(set(req_skills), key=lambda x: x.lower())
-            parts.append(f"Required Skills: {', '.join(sorted_req)}")
-        if pref_skills:
-            sorted_pref = sorted(set(pref_skills), key=lambda x: x.lower())
-            parts.append(f"Preferred Skills: {', '.join(sorted_pref)}")
+    for arr_name in getattr(opportunity, "required_skills", None) or []:
+        cleaned = normalize_whitespace(arr_name)
+        if cleaned:
+            req_skills.append(cleaned)
+
+    for arr_name in getattr(opportunity, "preferred_skills", None) or []:
+        cleaned = normalize_whitespace(arr_name)
+        if cleaned:
+            pref_skills.append(cleaned)
+
+    if req_skills:
+        sorted_req = sorted(set(req_skills), key=lambda x: x.lower())
+        parts.append(f"Required Skills: {', '.join(sorted_req)}")
+    if pref_skills:
+        sorted_pref = sorted(set(pref_skills), key=lambda x: x.lower())
+        parts.append(f"Preferred Skills: {', '.join(sorted_pref)}")
 
     # 5. Opportunity Description (truncated to 2000 chars to fit sequence capacity)
     if opportunity.description:

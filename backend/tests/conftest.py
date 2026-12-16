@@ -50,12 +50,15 @@ def enforce_test_database_safety() -> None:
 
 @pytest.fixture(autouse=True)
 async def auto_clear_cache_between_tests() -> AsyncGenerator[None, None]:
-    """Ensure in-memory cache is pristine for each test execution."""
+    """Ensure in-memory cache and personalization state are pristine for each test."""
     from app.core.cache import cache
+    from app.services.personalization_service import clear_personalization_states
 
     await cache.clear()
+    clear_personalization_states()
     yield
     await cache.clear()
+    clear_personalization_states()
 
 
 @pytest.fixture(scope="session")

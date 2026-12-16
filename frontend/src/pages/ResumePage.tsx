@@ -22,12 +22,22 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { usePersonalization } from '@/contexts/PersonalizationContext'
 import { syncProfileFromResume } from '@/services/profileService'
 import { getResume, listResumes } from '@/services/resumeService'
 import type { ProfileSyncResult } from '@/types/profile'
 import type { ResumeResponse } from '@/types/resume'
 
 export function ResumePage() {
+  const {
+    status: personalizationStatus,
+    recommendations: liveRecommendations,
+    evaluatedMatchesTotal,
+    error: personalizationError,
+    notifyProfileSynced,
+    retryPersonalization,
+  } = usePersonalization()
+
   const [resumes, setResumes] = React.useState<ResumeResponse[]>([])
   const [activeResume, setActiveResume] = React.useState<ResumeResponse | null>(null)
   const [loadingList, setLoadingList] = React.useState(false)
@@ -38,6 +48,7 @@ export function ResumePage() {
   const [isSyncing, setIsSyncing] = React.useState(false)
   const [syncResult, setSyncResult] = React.useState<ProfileSyncResult | null>(null)
   const [syncError, setSyncError] = React.useState<string | null>(null)
+  const syncSeqRef = React.useRef(0)
 
   const fetchUploadedResumes = React.useCallback(async () => {
     const token = localStorage.getItem('access_token')
@@ -62,14 +73,51 @@ export function ResumePage() {
     void fetchUploadedResumes()
   }, [fetchUploadedResumes])
 
+  const handleSyncToProfile = React.useCallback(
+    async (resumeIdOverride?: string) => {
+      const targetId = resumeIdOverride ?? activeResume?.id
+      if (!targetId) return
+
+      const seq = ++syncSeqRef.current
+      setIsSyncing(true)
+      setSyncError(null)
+      setSyncResult(null)
+      try {
+        const result = await syncProfileFromResume(targetId)
+        if (seq !== syncSeqRef.current) return
+        setSyncResult(result)
+        await notifyProfileSynced(result)
+      } catch (err: unknown) {
+        if (seq !== syncSeqRef.current) return
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Failed to synchronize resume with candidate profile.'
+        setSyncError(msg)
+      } finally {
+        if (seq === syncSeqRef.current) {
+          setIsSyncing(false)
+        }
+      }
+    },
+    [activeResume, notifyProfileSynced]
+  )
+
   const handleUploadSuccess = (resume: ResumeResponse) => {
     setResumes((prev) => [resume, ...prev.filter((item) => item.id !== resume.id)])
     setActiveResume(resume)
     setSyncResult(null)
     setSyncError(null)
+
+    // Automatically synchronize and recalculate recommendations when signed in
+    if (resume.status === 'parsed' && localStorage.getItem('access_token')) {
+      void handleSyncToProfile(resume.id)
+    }
   }
 
   const handleSelectResume = async (resume: ResumeResponse) => {
+    syncSeqRef.current += 1
+    setIsSyncing(false)
     setSyncResult(null)
     setSyncError(null)
 
@@ -92,25 +140,6 @@ export function ResumePage() {
       setListError(msg)
     } finally {
       setLoadingDetailId(null)
-    }
-  }
-
-  const handleSyncToProfile = async () => {
-    if (!activeResume) return
-    setIsSyncing(true)
-    setSyncError(null)
-    setSyncResult(null)
-    try {
-      const result = await syncProfileFromResume(activeResume.id)
-      setSyncResult(result)
-    } catch (err: unknown) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Failed to synchronize resume with candidate profile.'
-      setSyncError(msg)
-    } finally {
-      setIsSyncing(false)
     }
   }
 
@@ -328,6 +357,78 @@ export function ResumePage() {
                     <p className="text-muted-foreground">
                       Added: +{syncResult.skills_added} skills, +{syncResult.educations_added} education, +{syncResult.experiences_added} experience, +{syncResult.projects_added} projects, +{syncResult.certifications_added} certifications.
                     </p>
+                  </div>
+                )}
+
+                {personalizationStatus === 'processing' && (
+                  <div
+                    data-testid="resume-personalization-processing"
+                    className="flex items-center gap-2 rounded-lg border border-primary/25 bg-background/80 p-3 text-xs text-foreground"
+                  >
+                    <Loader2 className="h-4 w-4 animate-spin text-primary shrink-0" aria-hidden="true" />
+                    <span>Updating personalized opportunities and hybrid match rankings for your latest resume...</span>
+                  </div>
+                )}
+
+                {personalizationStatus === 'failed' && (
+                  <div
+                    role="alert"
+                    data-testid="resume-personalization-error"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive"
+                  >
+                    <span>{personalizationError || 'Recommendation recalculation failed.'}</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void retryPersonalization()}
+                    >
+                      Retry Matching
+                    </Button>
+                  </div>
+                )}
+
+                {personalizationStatus === 'completed' && liveRecommendations && (
+                  <div
+                    data-testid="resume-personalization-ready"
+                    className="rounded-lg border border-primary/25 bg-background/90 p-3 text-xs space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-foreground flex items-center gap-1.5">
+                        <Sparkles className="h-3.5 w-3.5 text-primary shrink-0" aria-hidden="true" />
+                        {liveRecommendations.total > 0
+                          ? `Recommendations updated: ${liveRecommendations.total} opportunities ranked${evaluatedMatchesTotal !== null ? ` (${evaluatedMatchesTotal} hybrid matches ready)` : ''}`
+                          : 'No matching opportunities found yet for your updated profile.'}
+                      </span>
+                      <Link
+                        to="/recommendations"
+                        className="font-semibold text-primary hover:underline shrink-0"
+                      >
+                        Explore Recommendations &rarr;
+                      </Link>
+                    </div>
+                    {liveRecommendations.items.length > 0 && (
+                      <ul className="space-y-1.5 pt-1 border-t border-border/60">
+                        {liveRecommendations.items.slice(0, 3).map((rec) => (
+                          <li
+                            key={rec.id}
+                            className="flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <Link
+                              to={`/opportunities/${rec.id}`}
+                              className="font-medium text-foreground hover:text-primary truncate"
+                            >
+                              {rec.title} — {rec.company}
+                            </Link>
+                            <span className="shrink-0 font-semibold text-primary">
+                              {rec.match_score !== null && rec.match_score !== undefined
+                                ? `${Math.round(rec.match_score * 100)}% Match`
+                                : `Cosine ${rec.semantic_similarity.toFixed(2)}`}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 )}
               </CardContent>

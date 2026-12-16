@@ -18,6 +18,7 @@ import { ProjectsSection } from '@/components/profile/ProjectsSection'
 import { ResumeSyncSection } from '@/components/profile/ResumeSyncSection'
 import { SkillsSection } from '@/components/profile/SkillsSection'
 
+import { usePersonalization } from '@/contexts/PersonalizationContext'
 import * as profileService from '@/services/profileService'
 import type {
   CertificationCreate,
@@ -31,6 +32,14 @@ import type {
 } from '@/types/profile'
 
 export function ProfilePage() {
+  const {
+    status: personalizationStatus,
+    error: personalizationError,
+    notifyProfileMutated,
+    notifyProfileSynced,
+    retryPersonalization,
+  } = usePersonalization()
+
   const [profile, setProfile] = React.useState<ProfileDetailResponse | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -70,72 +79,98 @@ export function ProfilePage() {
     }
   }, [])
 
-  // Profile update handler
+  // Profile update handler (invalidate recommendations only when matching-relevant fields change)
   const handleUpdateProfile = async (payload: ProfileUpdate) => {
+    const prev = profile
     await profileService.updateMyProfile(payload)
     await fetchProfile()
     setIsEditing(false)
+    const relevantKeys: Array<keyof ProfileUpdate> = [
+      'headline',
+      'summary',
+      'location_city',
+      'location_state',
+      'location_country',
+      'preferred_work_mode',
+      'preferred_employment_type',
+      'open_to_relocation',
+    ]
+    const hasRelevantChange = relevantKeys.some(
+      (k) => payload[k] !== undefined && (!prev || prev[k] !== payload[k])
+    )
+    void notifyProfileMutated({ relevant: hasRelevantChange })
   }
 
   // Skills handlers
   const handleAddSkill = async (payload: SkillCreate) => {
     await profileService.addSkill(payload)
     await fetchProfile()
+    void notifyProfileMutated({ relevant: true })
   }
 
   const handleDeleteSkill = async (skillId: string) => {
     await profileService.deleteSkill(skillId)
     await fetchProfile()
+    void notifyProfileMutated({ relevant: true })
   }
 
   // Education handlers
   const handleAddEducation = async (payload: EducationCreate) => {
     await profileService.addEducation(payload)
     await fetchProfile()
+    void notifyProfileMutated({ relevant: true })
   }
 
   const handleDeleteEducation = async (educationId: string) => {
     await profileService.deleteEducation(educationId)
     await fetchProfile()
+    void notifyProfileMutated({ relevant: true })
   }
 
   // Experience handlers
   const handleAddExperience = async (payload: ExperienceCreate) => {
     await profileService.addExperience(payload)
     await fetchProfile()
+    void notifyProfileMutated({ relevant: true })
   }
 
   const handleDeleteExperience = async (experienceId: string) => {
     await profileService.deleteExperience(experienceId)
     await fetchProfile()
+    void notifyProfileMutated({ relevant: true })
   }
 
   // Projects handlers
   const handleAddProject = async (payload: ProjectCreate) => {
     await profileService.addProject(payload)
     await fetchProfile()
+    void notifyProfileMutated({ relevant: true })
   }
 
   const handleDeleteProject = async (projectId: string) => {
     await profileService.deleteProject(projectId)
     await fetchProfile()
+    void notifyProfileMutated({ relevant: true })
   }
 
   // Certifications handlers
   const handleAddCertification = async (payload: CertificationCreate) => {
     await profileService.addCertification(payload)
     await fetchProfile()
+    void notifyProfileMutated({ relevant: true })
   }
 
   const handleDeleteCertification = async (certificationId: string) => {
     await profileService.deleteCertification(certificationId)
     await fetchProfile()
+    void notifyProfileMutated({ relevant: true })
   }
 
   // Resume Sync handler
   const handleSyncResume = async (resumeId: string): Promise<ProfileSyncResult> => {
     const result = await profileService.syncProfileFromResume(resumeId)
     await fetchProfile()
+    void notifyProfileSynced(result)
     return result
   }
 
@@ -177,7 +212,27 @@ export function ProfilePage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {personalizationStatus === 'processing' && (
+            <Badge variant="outline" className="text-xs py-1 px-2.5 text-primary border-primary/30">
+              Updating recommendations...
+            </Badge>
+          )}
+          {personalizationStatus === 'completed' && (
+            <Badge variant="secondary" className="text-xs py-1 px-2.5 text-emerald-700 dark:text-emerald-300">
+              Recommendations synced
+            </Badge>
+          )}
+          {personalizationStatus === 'failed' && (
+            <button
+              type="button"
+              onClick={() => void retryPersonalization()}
+              className="text-xs font-medium text-destructive underline"
+              title={personalizationError || 'Retry personalization'}
+            >
+              Retry recommendation sync
+            </button>
+          )}
           <Badge variant="secondary" className="text-xs py-1 px-2.5">
             <Sparkles className="mr-1.5 h-3.5 w-3.5 text-primary" aria-hidden="true" />
             Verified Profile API

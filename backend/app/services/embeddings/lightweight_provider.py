@@ -78,21 +78,39 @@ _STOPWORDS = frozenset(
 )
 
 
-def _iter_features(text: str) -> list[tuple[str, float]]:
-    """Extract weighted domain lexical features from normalized text."""
-    lowered = text.lower()
-    words = [w for w in _WORD_RE.findall(lowered) if len(w) > 1 and w not in _STOPWORDS]
-    features: list[tuple[str, float]] = []
+def _segment_boost(segment: str) -> float:
+    """Assign higher semantic weight to skill and title headers than generic prose."""
+    stripped = segment.strip().lower()
+    if stripped.startswith(("required skills:", "preferred skills:", "skills:")):
+        return 2.2
+    if stripped.startswith(("role:", "title:", "projects:")):
+        return 1.7
+    if stripped.startswith(("experience:", "education:", "certifications:")):
+        return 1.3
+    if stripped.startswith(("description:", "summary:")):
+        return 0.75
+    return 1.0
 
-    for idx, token in enumerate(words):
-        # Word unigrams carry primary semantic weight
-        features.append((f"w:{token}", 1.5))
-        if idx + 1 < len(words):
-            features.append((f"b:{token}_{words[idx + 1]}", 1.2))
-        if len(token) >= 4:
-            padded = f"<{token}>"
-            for i in range(len(padded) - 2):
-                features.append((f"c:{padded[i : i + 3]}", 0.3))
+
+def _iter_features(text: str) -> list[tuple[str, float]]:
+    """Extract section-weighted domain lexical features from normalized text."""
+    features: list[tuple[str, float]] = []
+    segments = re.split(r"\s*\|\s*|\n+", text)
+
+    for segment in segments:
+        if not segment.strip():
+            continue
+        boost = _segment_boost(segment)
+        lowered = segment.lower()
+        words = [w for w in _WORD_RE.findall(lowered) if len(w) > 1 and w not in _STOPWORDS]
+        for idx, token in enumerate(words):
+            features.append((f"w:{token}", 1.5 * boost))
+            if idx + 1 < len(words):
+                features.append((f"b:{token}_{words[idx + 1]}", 1.2 * boost))
+            if len(token) >= 4:
+                padded = f"<{token}>"
+                for i in range(len(padded) - 2):
+                    features.append((f"c:{padded[i : i + 3]}", 0.3 * boost))
 
     return features
 

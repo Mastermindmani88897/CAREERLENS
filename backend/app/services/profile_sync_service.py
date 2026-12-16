@@ -14,7 +14,7 @@ Merge Rules:
 import logging
 import re
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
@@ -106,6 +106,8 @@ async def sync_profile_from_resume(
     db: AsyncSession,
     user: User,
     resume_id: uuid.UUID,
+    *,
+    run_personalization: bool = True,
 ) -> ProfileSyncResult:
     """
     Synchronize candidate profile from an existing parsed resume.
@@ -358,19 +360,27 @@ async def sync_profile_from_resume(
             existing_cert_keys.add(name.lower())
             certifications_added += 1
 
-    # Commit all synchronizations in an atomic transaction
+    # Explicitly advance profile version timestamp whenever resume sync executes
+    profile.updated_at = datetime.now(UTC)
+
+    # Commit all synchronizations in an atomic transaction before personalization triggers
     await db.commit()
+    await db.refresh(profile)
 
-    # Attempt candidate profile embedding generation
+    from app.services.personalization_service import (
+        compute_profile_matching_fingerprint,
+        get_personalization_state,
+        invalidate_candidate_personalization_caches,
+        mark_personalization_processing,
+        personalize_candidate_profile,
+    )
+
     try:
-        from app.core.cache import cache
-
-        await cache.invalidate_prefix(f"recom:{profile.id}")
-        await cache.invalidate_prefix(f"matches:list:{profile.id}")
-        await cache.invalidate_prefix(f"match:single:{profile.id}")
+        await invalidate_candidate_personalization_caches(profile.id)
     except Exception as c_exc:
         logger.warning("Cache invalidation error during sync for %s: %s", profile.id, c_exc)
 
+    # Generate updated candidate profile vector immediately after transaction commits
     try:
         from app.services.embeddings import generate_candidate_profile_embedding
 
@@ -381,10 +391,58 @@ async def sync_profile_from_resume(
             type(emb_exc).__name__,
         )
 
+    full_profile = (
+        await db.execute(
+            select(CandidateProfile)
+            .where(CandidateProfile.id == profile.id)
+            .options(
+                selectinload(CandidateProfile.skills),
+                selectinload(CandidateProfile.educations),
+                selectinload(CandidateProfile.experiences),
+                selectinload(CandidateProfile.projects),
+                selectinload(CandidateProfile.certifications),
+            )
+        )
+    ).scalar_one()
+    fingerprint = compute_profile_matching_fingerprint(full_profile)
+    prev_state = get_personalization_state(profile.id)
+    unchanged_and_done = (
+        prev_state.status == "completed"
+        and prev_state.fingerprint == fingerprint
+        and (
+            skills_added
+            + educations_added
+            + experiences_added
+            + projects_added
+            + certifications_added
+        )
+        == 0
+        and not fields_updated
+    )
+
+    if run_personalization:
+        final_state = await personalize_candidate_profile(db, profile.id)
+        p_status = final_state.status
+        eval_count = final_state.evaluated_matches_count
+        rec_count = final_state.recommended_opportunities_count
+    elif unchanged_and_done:
+        p_status = prev_state.status
+        eval_count = prev_state.evaluated_matches_count
+        rec_count = prev_state.recommended_opportunities_count
+    else:
+        proc_state = mark_personalization_processing(
+            profile.id,
+            fingerprint=fingerprint,
+            profile_updated_at=profile.updated_at,
+        )
+        p_status = proc_state.status
+        eval_count = proc_state.evaluated_matches_count
+        rec_count = proc_state.recommended_opportunities_count
+
     logger.info(
         "Candidate profile synchronized from resume: user_id=%s, resume_id=%s, "
         "fields_updated=%s, skills_added=%d, edu_added=%d, exp_added=%d, "
-        "proj_added=%d, cert_added=%d",
+        "proj_added=%d, cert_added=%d, personalization_status=%s",
         user.id,
         resume_id,
         fields_updated,
@@ -393,6 +451,7 @@ async def sync_profile_from_resume(
         experiences_added,
         projects_added,
         certifications_added,
+        p_status,
     )
 
     return ProfileSyncResult(
@@ -406,4 +465,8 @@ async def sync_profile_from_resume(
         certifications_added=certifications_added,
         preserved_fields=preserved_fields,
         message="Candidate profile successfully synchronized from resume.",
+        profile_updated_at=profile.updated_at,
+        personalization_status=p_status,
+        evaluated_matches_count=eval_count,
+        recommended_opportunities_count=rec_count,
     )

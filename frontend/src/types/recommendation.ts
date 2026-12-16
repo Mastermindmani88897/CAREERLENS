@@ -6,6 +6,7 @@
  * - RecommendationListResponse from backend/app/schemas/recommendation.py
  */
 
+import type { EligibilityStatus } from '@/types/matching'
 import type {
   EducationLevel,
   EmploymentType,
@@ -14,9 +15,8 @@ import type {
 } from '@/types/opportunity'
 
 /**
- * Opportunity listing augmented with raw cosine semantic similarity score.
- * Reflects vector cosine alignment in [-1.0, 1.0].
- * It is not a hiring probability, overall job-fit percentage, or eligibility evaluation.
+ * Opportunity listing augmented with raw cosine semantic similarity score
+ * and candidate-personalized match summary.
  */
 export interface SemanticOpportunityItem {
   id: string
@@ -46,6 +46,13 @@ export interface SemanticOpportunityItem {
   created_at: string // ISO 8601 datetime string
   updated_at: string // ISO 8601 datetime string
   semantic_similarity: number // Raw cosine similarity in [-1.0, 1.0]
+  match_score?: number | null
+  eligibility_status?: EligibilityStatus | null
+  matched_skills?: string[]
+  missing_skills?: string[]
+  partially_matching_skills?: string[]
+  match_reasons?: string[]
+  skill_gap_summary?: string | null
 }
 
 /**
@@ -57,6 +64,8 @@ export interface RecommendationListResponse {
   page: number
   page_size: number
   total_pages: number
+  profile_updated_at?: string | null
+  personalization_status?: string
 }
 
 /**

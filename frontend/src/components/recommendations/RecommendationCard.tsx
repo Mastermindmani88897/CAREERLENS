@@ -133,7 +133,16 @@ export function RecommendationCard({
   const previewSkills = skillsList.slice(0, 4)
   const remainingSkillsCount = skillsList.length - previewSkills.length
 
-  const matchPercentage = matchSummary ? Math.round(matchSummary.final_score * 100) : null
+  const matchPercentage = matchSummary
+    ? Math.round(matchSummary.final_score * 100)
+    : item.match_score !== null && item.match_score !== undefined
+    ? Math.round(item.match_score * 100)
+    : null
+  const displayEligibility =
+    matchSummary?.eligibility_status ?? item.eligibility_status ?? null
+  const matchedSkills = item.matched_skills ?? []
+  const missingSkills = item.missing_skills ?? []
+  const primaryReason = item.match_reasons?.[0] ?? null
 
   return (
     <Card className="flex flex-col h-full hover:border-primary/50 transition-colors duration-200">
@@ -165,8 +174,8 @@ export function RecommendationCard({
                 <HelpCircle className="h-3 w-3 text-muted-foreground/70 shrink-0" aria-hidden="true" />
               </div>
 
-              {/* Evaluated Match Score and Eligibility Badge */}
-              {matchSummary && (
+              {/* Hybrid Match Score & Eligibility Badge */}
+              {matchPercentage !== null && (
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <span
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-bold bg-primary/10 text-primary border border-primary/20"
@@ -175,7 +184,7 @@ export function RecommendationCard({
                     <Target className="h-3 w-3" />
                     <span>{matchPercentage}% Match</span>
                   </span>
-                  <EligibilityBadge status={matchSummary.eligibility_status} />
+                  {displayEligibility && <EligibilityBadge status={displayEligibility} />}
                 </div>
               )}
             </div>
@@ -249,6 +258,45 @@ export function RecommendationCard({
               <span className="inline-flex items-center rounded-md bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
                 +{remainingSkillsCount} more
               </span>
+            )}
+          </div>
+        )}
+
+        {/* Personalized Skill Match & Gap Summary */}
+        {(matchedSkills.length > 0 || missingSkills.length > 0 || primaryReason) && (
+          <div className="rounded-lg border border-border/60 bg-muted/30 p-2.5 space-y-1.5 text-[11px]">
+            {primaryReason && (
+              <p className="font-medium text-foreground">{primaryReason}</p>
+            )}
+            {matchedSkills.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                  Matched:
+                </span>
+                {matchedSkills.slice(0, 4).map((skill) => (
+                  <span
+                    key={`m-${skill}`}
+                    className="rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 font-medium"
+                  >
+                    {skill}
+                  </span>
+                ))}
+              </div>
+            )}
+            {missingSkills.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                  Gaps:
+                </span>
+                {missingSkills.slice(0, 3).map((skill) => (
+                  <span
+                    key={`g-${skill}`}
+                    className="rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 font-medium"
+                  >
+                    {skill}
+                  </span>
+                ))}
+              </div>
             )}
           </div>
         )}

@@ -327,3 +327,19 @@ class ProfileSyncResult(BaseModel):
     certifications_added: int = 0
     preserved_fields: list[str] = Field(default_factory=list)
     message: str = "Profile synchronized successfully from resume."
+    profile_updated_at: datetime | None = None
+    personalization_status: str = "completed"
+    evaluated_matches_count: int = 0
+    recommended_opportunities_count: int = 0
+
+
+class PersonalizationStatusResponse(BaseModel):
+    """Status snapshot for background/async candidate personalization."""
+
+    profile_id: uuid.UUID
+    status: str = Field(..., description="idle | processing | completed | failed")
+    profile_updated_at: datetime | None = None
+    evaluated_matches_count: int = 0
+    recommended_opportunities_count: int = 0
+    last_error: str | None = None
+    updated_at: datetime | None = None

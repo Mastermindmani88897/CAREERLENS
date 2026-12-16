@@ -44,6 +44,7 @@ import {
   listMatches,
   triggerMatch,
 } from '@/services/matchingService'
+import { usePersonalization } from '@/contexts/PersonalizationContext'
 import { syncLiveOpportunities } from '@/services/opportunityService'
 import { getRecommendations, RecommendationError } from '@/services/recommendationService'
 import type {
@@ -58,6 +59,13 @@ import type {
 } from '@/types/recommendation'
 
 export function RecommendationsPage() {
+  const {
+    personalizationVersion,
+    status: personalizationStatus,
+    error: personalizationError,
+    retryPersonalization,
+  } = usePersonalization()
+
   const [activeTab, setActiveTab] = React.useState<'semantic' | 'matches'>('semantic')
 
   // Semantic Recommendations State
@@ -69,6 +77,9 @@ export function RecommendationsPage() {
   const [syncNotice, setSyncNotice] = React.useState<string | null>(null)
   const [errorStatus, setErrorStatus] = React.useState<number | null>(null)
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
+
+  const recomReqIdRef = React.useRef(0)
+  const matchReqIdRef = React.useRef(0)
 
   // Evaluated Match Summaries Cache (by opportunity_id)
   const [matchesMap, setMatchesMap] = React.useState<Record<string, MatchSummaryResponse>>({})
@@ -102,14 +113,16 @@ export function RecommendationsPage() {
     location: '',
   })
 
-  // Fetch semantic recommendations
+  // Fetch semantic recommendations (sequence-guarded against stale races)
   const fetchRecommendations = React.useCallback(async (params: RecommendationFilterParams) => {
+    const reqId = ++recomReqIdRef.current
     setLoading(true)
     setErrorStatus(null)
     setErrorMessage(null)
 
     try {
       const data = await getRecommendations(params)
+      if (reqId !== recomReqIdRef.current) return
       setItems(data.items)
       setTotal(data.total)
       setTotalPages(data.total_pages)
@@ -119,16 +132,18 @@ export function RecommendationsPage() {
       if (token && data.items.length > 0) {
         try {
           const matchList = await listMatches({ page: 1, page_size: 100 }, token)
+          if (reqId !== recomReqIdRef.current) return
           const map: Record<string, MatchSummaryResponse> = {}
           for (const m of matchList.items) {
             map[m.opportunity_id] = m
           }
-          setMatchesMap((prev) => ({ ...prev, ...map }))
+          setMatchesMap(map)
         } catch {
           // Non-blocking: background match cache fetch
         }
       }
     } catch (err: unknown) {
+      if (reqId !== recomReqIdRef.current) return
       if (err instanceof RecommendationError) {
         setErrorStatus(err.status)
         setErrorMessage(err.message)
@@ -138,7 +153,9 @@ export function RecommendationsPage() {
         setErrorMessage('Failed to load recommendations. Please try again.')
       }
     } finally {
-      setLoading(false)
+      if (reqId === recomReqIdRef.current) {
+        setLoading(false)
+      }
     }
   }, [])
 
@@ -147,25 +164,30 @@ export function RecommendationsPage() {
     const token = localStorage.getItem('access_token')
     if (!token) return
 
+    const reqId = ++matchReqIdRef.current
     setMatchesLoading(true)
     setMatchesError(null)
     try {
       const data = await listMatches(params, token)
+      if (reqId !== matchReqIdRef.current) return
       setEvaluatedMatches(data.items)
       setMatchesTotal(data.total)
       setMatchesTotalPages(data.total_pages)
     } catch (err: unknown) {
+      if (reqId !== matchReqIdRef.current) return
       const msg = err instanceof Error ? err.message : 'Failed to load evaluated matches.'
       setMatchesError(msg)
     } finally {
-      setMatchesLoading(false)
+      if (reqId === matchReqIdRef.current) {
+        setMatchesLoading(false)
+      }
     }
   }, [])
 
   // Debounce location search, immediately trigger other filters
   React.useEffect(() => {
     const timer = setTimeout(() => {
-      fetchRecommendations(filters)
+      void fetchRecommendations(filters)
     }, 300)
 
     return () => clearTimeout(timer)
@@ -174,9 +196,17 @@ export function RecommendationsPage() {
   // Trigger matches fetch when tab switches to 'matches'
   React.useEffect(() => {
     if (activeTab === 'matches') {
-      fetchEvaluatedMatches(matchFilters)
+      void fetchEvaluatedMatches(matchFilters)
     }
   }, [activeTab, matchFilters, fetchEvaluatedMatches])
+
+  // Automatically invalidate & refresh recommendations and evaluated matches when profile/resume sync updates
+  React.useEffect(() => {
+    if (personalizationVersion > 0) {
+      void fetchRecommendations(filters)
+      void fetchEvaluatedMatches(matchFilters)
+    }
+  }, [personalizationVersion, filters, matchFilters, fetchRecommendations, fetchEvaluatedMatches])
 
   const handleFilterChange = (newFilters: Partial<RecommendationFilterParams>) => {
     setFilters((prev) => ({
@@ -333,6 +363,45 @@ export function RecommendationsPage() {
           className="rounded-lg border border-primary/25 bg-primary/5 px-4 py-2.5 text-xs text-foreground"
         >
           {syncNotice}
+        </div>
+      )}
+
+      {personalizationStatus === 'processing' && (
+        <div
+          role="status"
+          data-testid="recommendations-personalization-processing"
+          className="flex items-center gap-2 rounded-lg border border-primary/25 bg-primary/5 px-4 py-2.5 text-xs text-foreground"
+        >
+          <RefreshCw className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />
+          <span>Recalculating personalized recommendations for your updated profile...</span>
+        </div>
+      )}
+
+      {personalizationStatus === 'failed' && (
+        <div
+          role="alert"
+          data-testid="recommendations-personalization-error"
+          className="flex items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-xs text-destructive"
+        >
+          <span>{personalizationError || 'Recommendation recalculation failed.'}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void retryPersonalization()}
+          >
+            Retry Personalization
+          </Button>
+        </div>
+      )}
+
+      {personalizationStatus === 'completed' && personalizationVersion > 0 && (
+        <div
+          role="status"
+          data-testid="recommendations-personalization-updated"
+          className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-700 dark:text-emerald-300"
+        >
+          Recommendations automatically updated from your latest resume and profile.
         </div>
       )}
 

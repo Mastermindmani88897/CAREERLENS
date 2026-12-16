@@ -11,6 +11,7 @@ import type {
   EducationResponse,
   ExperienceCreate,
   ExperienceResponse,
+  PersonalizationStatusResponse,
   ProfileDetailResponse,
   ProfileResponse,
   ProfileSyncResult,
@@ -322,4 +323,41 @@ export async function deleteCertification(
     const errorMsg = await parseErrorMessage(response)
     throw new Error(errorMsg)
   }
+}
+
+// -----------------------------------------------------------------------------
+// PERSONALIZATION STATUS & RETRY
+// -----------------------------------------------------------------------------
+
+export async function getPersonalizationStatus(
+  token?: string
+): Promise<PersonalizationStatusResponse> {
+  const response = await fetch('/api/v1/profiles/me/personalization-status', {
+    method: 'GET',
+    headers: getAuthHeaders(token),
+  })
+
+  if (!response.ok) {
+    const errorMsg = await parseErrorMessage(response)
+    throw new Error(errorMsg)
+  }
+
+  return response.json()
+}
+
+export async function triggerPersonalization(
+  force = true,
+  token?: string
+): Promise<PersonalizationStatusResponse> {
+  const response = await fetch(`/api/v1/profiles/me/personalize?force=${force ? 'true' : 'false'}`, {
+    method: 'POST',
+    headers: getAuthHeaders(token),
+  })
+
+  if (!response.ok) {
+    const errorMsg = await parseErrorMessage(response)
+    throw new Error(errorMsg)
+  }
+
+  return response.json()
 }

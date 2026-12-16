@@ -6,15 +6,17 @@ and pgvector cosine distance retrieval across active opportunities.
 
 import logging
 import math
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.cache import cache, make_recommendations_key
 from app.core.config import settings
-from app.models.enums import EmploymentType, OpportunityType, WorkMode
+from app.models.enums import EmploymentType, OpportunitySource, OpportunityType, WorkMode
 from app.models.opportunity import Opportunity
 from app.schemas.opportunity import OpportunityResponse
 from app.schemas.recommendation import (
@@ -27,12 +29,21 @@ from app.services.embeddings import (
     is_candidate_embedding_stale,
 )
 from app.services.embeddings.text_normalizer import build_candidate_embedding_text
+from app.services.matching_service import compute_hybrid_match
+from app.services.opportunity_skill_normalizer import normalize_skill_name
+from app.services.personalization_service import (
+    compute_profile_matching_fingerprint,
+    get_personalization_state,
+)
 from app.services.profile_service import get_profile_by_user_id
 
 if TYPE_CHECKING:
     from app.models.user import User
 
 logger = logging.getLogger(__name__)
+
+# One-time cutoff so existing live API opportunities receive skill-weighted 384-d vectors.
+_PHASE31_EMBED_REFRESH_AT = datetime(2026, 12, 16, 15, 25, tzinfo=UTC)
 
 
 async def get_semantic_recommendations(
@@ -131,7 +142,11 @@ async def get_semantic_recommendations(
             ),
         )
 
-    # 4. Check cache with candidate profile isolation
+    # 4. Check cache with candidate profile isolation + version fingerprint
+    profile_fingerprint = compute_profile_matching_fingerprint(profile)
+    p_state = get_personalization_state(profile.id)
+    effective_status = p_state.status if p_state.status != "idle" else "completed"
+
     cache_params = {
         "page": page,
         "page_size": page_size,
@@ -139,13 +154,14 @@ async def get_semantic_recommendations(
         "work_mode": work_mode.value if work_mode else None,
         "employment_type": employment_type.value if employment_type else None,
         "location": location.strip() if location else None,
+        "profile_fingerprint": profile_fingerprint,
     }
     cache_key = make_recommendations_key(profile.id, cache_params)
     cached_recom = await cache.get(cache_key)
     if cached_recom is not None and cached_recom.total > 0:
         return cached_recom
 
-    # Auto-seed from configured public connectors & backfill missing embeddings on live hosts
+    # Auto-seed from configured public connectors & refresh stale embeddings on live hosts
     if settings.ENVIRONMENT.lower() != "test":
         from app.services.connectors.orchestrator import sync_configured_connectors
 
@@ -154,14 +170,24 @@ async def get_semantic_recommendations(
             await cache.invalidate_prefix("opp:list")
             await cache.invalidate_prefix("recom:")
 
-        missing_emb_stmt = (
+        missing_or_old_stmt = (
             select(Opportunity.id)
-            .where(Opportunity.is_active.is_(True), Opportunity.job_embedding.is_(None))
-            .limit(500)
+            .where(
+                Opportunity.is_active.is_(True),
+                or_(
+                    Opportunity.job_embedding.is_(None),
+                    (Opportunity.source == OpportunitySource.API)
+                    & (
+                        Opportunity.embedding_updated_at.is_(None)
+                        | (Opportunity.embedding_updated_at < _PHASE31_EMBED_REFRESH_AT)
+                    ),
+                ),
+            )
+            .limit(600)
         )
-        missing_emb_ids = list((await db.execute(missing_emb_stmt)).scalars().all())
-        if missing_emb_ids:
-            await generate_opportunity_embeddings_batch(db, missing_emb_ids, commit=True)
+        refresh_ids = list((await db.execute(missing_or_old_stmt)).scalars().all())
+        if refresh_ids:
+            await generate_opportunity_embeddings_batch(db, refresh_ids, commit=True)
 
     # 5. Construct SQL filters
     filters = [
@@ -201,14 +227,18 @@ async def get_semantic_recommendations(
             page=page,
             page_size=page_size,
             total_pages=0,
+            profile_updated_at=profile.updated_at,
+            personalization_status=effective_status,
         )
 
     # 6. Query opportunities ordered by cosine distance with deterministic tie-breaking
     distance_expr = Opportunity.job_embedding.cosine_distance(candidate_vector)
     offset = (page - 1) * page_size
+    has_verified_skills = bool(profile.skills)
 
-    stmt = (
+    base_stmt = (
         select(Opportunity, distance_expr.label("distance"))
+        .options(selectinload(Opportunity.skills))
         .where(*filters)
         .order_by(
             distance_expr.asc(),
@@ -216,25 +246,72 @@ async def get_semantic_recommendations(
             Opportunity.created_at.desc(),
             Opportunity.id.asc(),
         )
-        .offset(offset)
-        .limit(page_size)
     )
 
-    result = await db.execute(stmt)
-    rows = result.all()
+    if has_verified_skills:
+        # Evaluate top semantic window in Python so verified skills & preferences personalize order
+        pool_limit = min(max(total, page * page_size, 300), 600)
+        rows = (await db.execute(base_stmt.limit(pool_limit))).all()
+    else:
+        # Preserve strict pure vector cosine pagination when candidate has no skills
+        rows = (await db.execute(base_stmt.offset(offset).limit(page_size))).all()
 
-    # 7. Build response items with raw cosine similarity
-    items: list[SemanticOpportunityItem] = []
+    project_techs = {
+        normalize_skill_name(str(t)).lower()
+        for proj in (profile.projects or [])
+        for t in (getattr(proj, "technologies", None) or [])
+        if t
+    }
+
+    scored_entries: list[tuple[tuple[int, int, float, float], SemanticOpportunityItem]] = []
     for opp, dist in rows:
         # Raw cosine similarity = 1.0 - cosine_distance, bounded strictly within [-1.0, 1.0]
         raw_similarity = round(max(-1.0, min(1.0, 1.0 - float(dist))), 4)
-        opp_data = OpportunityResponse.model_validate(opp).model_dump()
-        items.append(
-            SemanticOpportunityItem(
-                **opp_data,
-                semantic_similarity=raw_similarity,
-            )
+        hybrid = compute_hybrid_match(profile, opp, semantic_similarity=raw_similarity)
+        gap = hybrid["skill_gap"]
+        matched_skills = sorted(
+            set(gap["matched_required_skills"] + gap["matched_preferred_skills"])
         )
+        missing_skills = list(gap["missing_required_skills"])
+        partially_matching = list(gap.get("partially_matching_skills", []))
+        reasons = list(hybrid["explanation"].get("strengths", []))
+
+        # Surface matching project technologies honestly without fabricating Skill rows
+        opp_all_reqs = {s.lower() for s in (matched_skills + missing_skills)}
+        shared_proj_techs = sorted(project_techs & opp_all_reqs)
+        if shared_proj_techs and not any("project" in r.lower() for r in reasons):
+            reasons.append(f"Project experience using {', '.join(shared_proj_techs[:3])}")
+
+        has_opp_skills = bool(opp.skills or opp.required_skills or opp.preferred_skills)
+        effective_score = hybrid["final_score"] - (
+            0.20 if (has_verified_skills and not has_opp_skills) else 0.0
+        )
+
+        opp_data = OpportunityResponse.model_validate(opp).model_dump()
+        item = SemanticOpportunityItem(
+            **opp_data,
+            semantic_similarity=raw_similarity,
+            match_score=hybrid["final_score"],
+            eligibility_status=hybrid["eligibility_status"],
+            matched_skills=matched_skills,
+            missing_skills=missing_skills,
+            partially_matching_skills=partially_matching,
+            match_reasons=reasons,
+            skill_gap_summary=gap.get("skill_gap_summary"),
+        )
+        rank_key = (
+            1 if matched_skills else 0,
+            len(gap["matched_required_skills"]),
+            round(effective_score, 4),
+            raw_similarity,
+        )
+        scored_entries.append((rank_key, item))
+
+    if has_verified_skills:
+        scored_entries.sort(key=lambda entry: entry[0], reverse=True)
+        items = [entry[1] for entry in scored_entries[offset : offset + page_size]]
+    else:
+        items = [entry[1] for entry in scored_entries]
 
     response = RecommendationListResponse(
         items=items,
@@ -242,6 +319,8 @@ async def get_semantic_recommendations(
         page=page,
         page_size=page_size,
         total_pages=total_pages,
+        profile_updated_at=profile.updated_at,
+        personalization_status=effective_status,
     )
     await cache.set(cache_key, response, ttl=60.0)
     return response

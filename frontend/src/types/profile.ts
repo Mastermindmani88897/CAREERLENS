@@ -168,6 +168,8 @@ export interface ProfileDetailResponse extends ProfileResponse {
 // RESUME SYNCHRONIZATION
 // -----------------------------------------------------------------------------
 
+export type PersonalizationJobStatus = 'idle' | 'processing' | 'completed' | 'failed'
+
 export interface ProfileSyncResult {
   profile_id: string
   resume_id: string
@@ -179,4 +181,18 @@ export interface ProfileSyncResult {
   certifications_added: number
   preserved_fields: string[]
   message: string
+  profile_updated_at?: string | null
+  personalization_status?: PersonalizationJobStatus
+  evaluated_matches_count?: number
+  recommended_opportunities_count?: number
+}
+
+export interface PersonalizationStatusResponse {
+  profile_id: string
+  status: PersonalizationJobStatus
+  profile_updated_at?: string | null
+  evaluated_matches_count: number
+  recommended_opportunities_count: number
+  last_error?: string | null
+  updated_at?: string | null
 }

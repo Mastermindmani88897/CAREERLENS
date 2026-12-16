@@ -7,9 +7,10 @@ Strictly enforces ownership and relational integrity.
 
 import logging
 import uuid
+from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -38,15 +39,39 @@ from app.schemas.candidate_profile import (
 
 logger = logging.getLogger(__name__)
 
+_MATCHING_RELEVANT_PROFILE_FIELDS = frozenset(
+    {
+        "headline",
+        "summary",
+        "location_city",
+        "location_state",
+        "location_country",
+        "preferred_work_mode",
+        "preferred_employment_type",
+        "open_to_relocation",
+    }
+)
+
+
+async def _bump_profile_version(db: AsyncSession, profile_id: uuid.UUID) -> datetime:
+    """Explicitly advance `CandidateProfile.updated_at` inside an active transaction."""
+    now_utc = datetime.now(UTC)
+    await db.execute(
+        update(CandidateProfile).where(CandidateProfile.id == profile_id).values(updated_at=now_utc)
+    )
+    return now_utc
+
 
 async def _trigger_profile_embedding(db: AsyncSession, profile_id: uuid.UUID) -> None:
     """Non-fatal candidate profile embedding generation trigger and cache invalidation."""
     try:
-        from app.core.cache import cache
+        from app.services.personalization_service import (
+            invalidate_candidate_personalization_caches,
+            mark_personalization_processing,
+        )
 
-        await cache.invalidate_prefix(f"recom:{profile_id}")
-        await cache.invalidate_prefix(f"matches:list:{profile_id}")
-        await cache.invalidate_prefix(f"match:single:{profile_id}")
+        await invalidate_candidate_personalization_caches(profile_id)
+        mark_personalization_processing(profile_id)
     except Exception as exc:
         logger.warning("Cache invalidation error for %s: %s", profile_id, exc)
 
@@ -146,17 +171,27 @@ async def update_candidate_profile(
     """
     Update editable candidate profile fields.
     Initializes profile if none exists yet, then applies updates.
+    Only matching-relevant field modifications invalidate cached recommendations.
     """
     profile = await get_or_create_profile_for_user(db, user)
 
     update_data = profile_in.model_dump(exclude_unset=True)
+    has_matching_change = False
     for field, value in update_data.items():
         if value is not None:
+            if field in _MATCHING_RELEVANT_PROFILE_FIELDS and getattr(profile, field) != value:
+                has_matching_change = True
             setattr(profile, field, value)
+
+    if has_matching_change:
+        profile.updated_at = datetime.now(UTC)
 
     await db.commit()
     await db.refresh(profile)
-    await _trigger_profile_embedding(db, profile.id)
+    if has_matching_change:
+        await _trigger_profile_embedding(db, profile.id)
+
+    profile._matching_relevant_change = has_matching_change  # type: ignore[attr-defined]
     return profile
 
 
@@ -209,6 +244,7 @@ async def add_skill(
         source=skill_in.source,
     )
     db.add(skill)
+    await _bump_profile_version(db, profile_id)
     await db.commit()
     await db.refresh(skill)
     await _trigger_profile_embedding(db, profile_id)
@@ -234,6 +270,7 @@ async def delete_skill(
         )
 
     await db.delete(skill)
+    await _bump_profile_version(db, profile_id)
     await db.commit()
     await _trigger_profile_embedding(db, profile_id)
 
@@ -268,6 +305,7 @@ async def add_education(
         **edu_in.model_dump(),
     )
     db.add(edu)
+    await _bump_profile_version(db, profile_id)
     await db.commit()
     await db.refresh(edu)
     await _trigger_profile_embedding(db, profile_id)
@@ -305,6 +343,7 @@ async def update_education(
             detail="end_date cannot be earlier than start_date.",
         )
 
+    await _bump_profile_version(db, profile_id)
     await db.commit()
     await db.refresh(edu)
     await _trigger_profile_embedding(db, profile_id)
@@ -330,6 +369,7 @@ async def delete_education(
         )
 
     await db.delete(edu)
+    await _bump_profile_version(db, profile_id)
     await db.commit()
     await _trigger_profile_embedding(db, profile_id)
 
@@ -364,6 +404,7 @@ async def add_experience(
         **exp_in.model_dump(),
     )
     db.add(exp)
+    await _bump_profile_version(db, profile_id)
     await db.commit()
     await db.refresh(exp)
     await _trigger_profile_embedding(db, profile_id)
@@ -401,6 +442,7 @@ async def update_experience(
             detail="end_date cannot be earlier than start_date.",
         )
 
+    await _bump_profile_version(db, profile_id)
     await db.commit()
     await db.refresh(exp)
     await _trigger_profile_embedding(db, profile_id)
@@ -426,6 +468,7 @@ async def delete_experience(
         )
 
     await db.delete(exp)
+    await _bump_profile_version(db, profile_id)
     await db.commit()
     await _trigger_profile_embedding(db, profile_id)
 
@@ -460,6 +503,7 @@ async def add_project(
         **proj_in.model_dump(),
     )
     db.add(proj)
+    await _bump_profile_version(db, profile_id)
     await db.commit()
     await db.refresh(proj)
     await _trigger_profile_embedding(db, profile_id)
@@ -490,6 +534,7 @@ async def update_project(
         if value is not None:
             setattr(proj, field, value)
 
+    await _bump_profile_version(db, profile_id)
     await db.commit()
     await db.refresh(proj)
     await _trigger_profile_embedding(db, profile_id)
@@ -515,6 +560,7 @@ async def delete_project(
         )
 
     await db.delete(proj)
+    await _bump_profile_version(db, profile_id)
     await db.commit()
     await _trigger_profile_embedding(db, profile_id)
 
@@ -549,6 +595,7 @@ async def add_certification(
         **cert_in.model_dump(),
     )
     db.add(cert)
+    await _bump_profile_version(db, profile_id)
     await db.commit()
     await db.refresh(cert)
     await _trigger_profile_embedding(db, profile_id)
@@ -579,6 +626,7 @@ async def update_certification(
         if value is not None:
             setattr(cert, field, value)
 
+    await _bump_profile_version(db, profile_id)
     await db.commit()
     await db.refresh(cert)
     await _trigger_profile_embedding(db, profile_id)
@@ -604,5 +652,6 @@ async def delete_certification(
         )
 
     await db.delete(cert)
+    await _bump_profile_version(db, profile_id)
     await db.commit()
     await _trigger_profile_embedding(db, profile_id)

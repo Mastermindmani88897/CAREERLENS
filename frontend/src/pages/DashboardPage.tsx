@@ -10,6 +10,7 @@ import {
   LogIn,
   RefreshCw,
   Sparkles,
+  Target,
   Upload,
 } from 'lucide-react'
 
@@ -27,12 +28,14 @@ import {
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { LoadingState } from '@/components/ui/loading-state'
+import { usePersonalization } from '@/contexts/PersonalizationContext'
 import {
   ApplicationTrackingError,
   deleteApplication,
   listApplications,
   updateApplicationStatus,
 } from '@/services/applicationService'
+import { listMatches } from '@/services/matchingService'
 import {
   getRecommendations,
   RecommendationError,
@@ -45,6 +48,7 @@ import type {
 
 export function DashboardPage() {
   const navigate = useNavigate()
+  const { personalizationVersion } = usePersonalization()
 
   const [applications, setApplications] = useState<ApplicationResponse[]>([])
   const [totalCount, setTotalCount] = useState<number>(0)
@@ -52,8 +56,9 @@ export function DashboardPage() {
   const [error, setError] = useState<string | null>(null)
   const [isUnauthenticated, setIsUnauthenticated] = useState<boolean>(false)
 
-  // Live recommendation metrics state
+  // Live recommendation & evaluated match metrics state
   const [recommendedCount, setRecommendedCount] = useState<number | null>(null)
+  const [evaluatedMatchesCount, setEvaluatedMatchesCount] = useState<number | null>(null)
   const [recsLoading, setRecsLoading] = useState<boolean>(false)
   const [recsError, setRecsError] = useState<string | null>(null)
   const [recsProfileIncomplete, setRecsProfileIncomplete] = useState<boolean>(false)
@@ -107,6 +112,7 @@ export function DashboardPage() {
     const token = localStorage.getItem('access_token')
     if (!token) {
       setRecommendedCount(0)
+      setEvaluatedMatchesCount(0)
       setRecsLoading(false)
       setRecsError(null)
       setRecsProfileIncomplete(false)
@@ -117,16 +123,22 @@ export function DashboardPage() {
     setRecsError(null)
     setRecsProfileIncomplete(false)
     try {
-      const recRes = await getRecommendations({ page: 1, page_size: 1 }, token)
+      const [recRes, matchRes] = await Promise.all([
+        getRecommendations({ page: 1, page_size: 1 }, token),
+        listMatches({ page: 1, page_size: 1 }, token).catch(() => null),
+      ])
       setRecommendedCount(recRes.total)
+      setEvaluatedMatchesCount(matchRes ? matchRes.total : 0)
     } catch (err: unknown) {
       if (err instanceof RecommendationError) {
         if (err.status === 401) {
           setIsUnauthenticated(true)
           setRecommendedCount(0)
+          setEvaluatedMatchesCount(0)
         } else if (err.status === 400 || err.status === 404) {
           setRecsProfileIncomplete(true)
           setRecommendedCount(0)
+          setEvaluatedMatchesCount(0)
         } else {
           setRecsError(err.message)
           setRecommendedCount(null)
@@ -149,7 +161,7 @@ export function DashboardPage() {
 
   useEffect(() => {
     void fetchRecommendationSummary()
-  }, [fetchRecommendationSummary])
+  }, [fetchRecommendationSummary, personalizationVersion])
 
   const handleUpdateStatus = async (
     applicationId: string,
@@ -213,6 +225,25 @@ export function DashboardPage() {
       hasRecsError: Boolean(recsError && !isUnauthenticated),
     },
     {
+      label: 'Evaluated Matches',
+      value: isUnauthenticated ? '0' : recsLoading ? '...' : String(evaluatedMatchesCount ?? 0),
+      change:
+        evaluatedMatchesCount === 1
+          ? '1 scored match'
+          : `${evaluatedMatchesCount ?? 0} scored matches`,
+      icon: <Target className="h-5 w-5 text-violet-500" aria-hidden="true" />,
+      testId: 'stat-evaluated-matches',
+      hasRecsError: false,
+    },
+    {
+      label: 'Saved Opportunities',
+      value: isUnauthenticated ? '0' : String(savedCount),
+      change: savedCount === 1 ? '1 bookmarked' : `${savedCount} bookmarked`,
+      icon: <Bookmark className="h-5 w-5 text-cyan-500" aria-hidden="true" />,
+      testId: 'stat-saved-opportunities',
+      hasRecsError: false,
+    },
+    {
       label: 'Active Applications',
       value: isUnauthenticated ? '0' : String(activeCount),
       change: activeCount === 1 ? '1 in progress' : `${activeCount} in progress`,
@@ -273,7 +304,7 @@ export function DashboardPage() {
       </div>
 
       {/* Stats Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {stats.map((stat) => (
           <Card key={stat.label} data-testid={stat.testId}>
             <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
