@@ -59,3 +59,33 @@ def test_normalize_async_database_url_for_render_and_paas():
         _normalize_async_database_url("postgresql+asyncpg://user:pass@localhost:5432/db")
         == "postgresql+asyncpg://user:pass@localhost:5432/db"
     )
+
+
+def test_settings_env_aliases_and_prod_guard(monkeypatch):
+    """Verify APP_ENV / APP_DEBUG aliases apply without bypassing production checks."""
+    import pytest
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    monkeypatch.delenv("DEBUG", raising=False)
+
+    s = Settings(
+        APP_ENV="staging",
+        APP_DEBUG="false",
+        DATABASE_URL="postgresql+asyncpg://user:real_pass@db:5432/app",
+        JWT_SECRET_KEY="x" * 32,
+        _env_file=None,
+    )
+    assert s.ENVIRONMENT == "staging"
+    assert s.DEBUG is False
+
+    with pytest.raises(ValidationError):
+        Settings(
+            APP_ENV="production",
+            APP_DEBUG="true",
+            DATABASE_URL="postgresql+asyncpg://user:real_pass@db:5432/app",
+            JWT_SECRET_KEY="x" * 32,
+            _env_file=None,
+        )

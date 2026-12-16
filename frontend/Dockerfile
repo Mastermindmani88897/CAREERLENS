@@ -41,5 +41,5 @@ EXPOSE 80
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD wget -q --spider "http://localhost:${PORT:-80}/" || exit 1
 
-# Launch Nginx bound to effective port (preserves port 80 when PORT is unset)
-CMD ["sh", "-c", "sed -i \"s/listen 80;/listen ${PORT:-80};/\" /etc/nginx/conf.d/default.conf && exec nginx -g 'daemon off;'"]
+# Launch Nginx bound to effective port and configurable backend upstream (Render & Compose compatible)
+CMD ["sh", "-c", "sed -i \"s|listen 80;|listen ${PORT:-80};|g\" /etc/nginx/conf.d/default.conf && sed -i \"s|http://backend:8000|${BACKEND_URL:-http://backend:8000}|g\" /etc/nginx/conf.d/default.conf && exec nginx -g 'daemon off;'"]

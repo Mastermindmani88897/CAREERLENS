@@ -37,6 +37,9 @@ RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTr
 # -----------------------------------------------------------------------------
 FROM python:3.12-slim-bookworm AS runner
 
+# Copy virtual environment first so playwright CLI installs OS Chromium libs in Stage 2
+COPY --from=builder /opt/venv /opt/venv
+
 # Install minimal runtime dependencies (curl for probes + Chromium shared libraries)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
@@ -50,8 +53,7 @@ RUN groupadd -g 10001 careerlens && \
 
 WORKDIR /app
 
-# Copy virtual environment, pre-cached embeddings, and Playwright Chromium runtime
-COPY --from=builder /opt/venv /opt/venv
+# Copy pre-cached embeddings and Playwright Chromium binaries with non-root ownership
 COPY --from=builder --chown=careerlens:careerlens /opt/cache/huggingface /app/.cache/huggingface
 COPY --from=builder --chown=careerlens:careerlens /opt/cache/ms-playwright /app/.cache/ms-playwright
 

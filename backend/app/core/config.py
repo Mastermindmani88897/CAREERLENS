@@ -83,6 +83,10 @@ class Settings(BaseSettings):
     def assemble_settings_aliases(cls, data: Any) -> Any:
         """Allow environment variable aliases and parse comma-separated origin strings."""
         if isinstance(data, dict):
+            if "APP_ENV" in data and "ENVIRONMENT" not in data:
+                data["ENVIRONMENT"] = data["APP_ENV"]
+            if "APP_DEBUG" in data and "DEBUG" not in data:
+                data["DEBUG"] = data["APP_DEBUG"]
             raw_origins = (
                 data.get("CORS_ORIGINS") if "CORS_ORIGINS" in data else data.get("ALLOWED_ORIGINS")
             )
