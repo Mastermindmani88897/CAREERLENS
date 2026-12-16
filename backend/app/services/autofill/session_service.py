@@ -16,12 +16,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import cache
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.models.autofill import AutofillSession
 from app.models.candidate import CandidateProfile, Resume
-from app.models.enums import ATSProvider, AutofillSessionStatus
+from app.models.enums import ApplicationStatus, ATSProvider, AutofillSessionStatus
 from app.models.opportunity import Opportunity
+from app.models.tracking import Application, ApplicationStatusHistory
 from app.models.user import User
 from app.schemas.autofill import (
     ApplicationQuestionSchema,
@@ -30,7 +32,10 @@ from app.schemas.autofill import (
     AutofillPrepareRequest,
     AutofillPreviewResponse,
     AutofillPreviewSummarySchema,
+    CandidateSubmissionSummarySchema,
     ConfirmAnswersRequest,
+    ConfirmSubmissionRequest,
+    ConfirmSubmissionResponse,
     DetectedFieldsResponse,
     DetectedFormFieldSchema,
     ExecutionFieldResultsResponse,
@@ -39,18 +44,27 @@ from app.schemas.autofill import (
     FieldExecutionResultSchema,
     FieldMappingItemSchema,
     FieldMappingsResponse,
+    FinalReviewResponse,
     MissingFieldItemSchema,
     MissingFieldsResponse,
+    ReadinessCheckItemSchema,
+    RequiredFieldStatusItemSchema,
     ResumeAttachmentResultSchema,
     ReviewSummaryResponse,
     ReviewSummarySchema,
     SaveAnswersRequest,
+    SubmissionConfirmationStateSchema,
+    SubmissionReadinessResponse,
+    SubmissionResultResponse,
+    SubmissionVerificationResponse,
+    SubmitApplicationRequest,
     SuggestedAnswerItemSchema,
     SuggestedAnswersResponse,
     UpdateSingleAnswerRequest,
     extract_execution_snapshot,
     extract_inspection_snapshot,
     extract_review_snapshot,
+    extract_submission_meta_snapshot,
 )
 from app.services.autofill.browser_manager import open_secure_browser_session
 from app.services.autofill.exceptions import (
@@ -66,6 +80,8 @@ from app.services.autofill.exceptions import (
     OpportunityUnavailableError,
     ProhibitedDestinationError,
     ResumeNotFoundError,
+    SubmissionConfirmationError,
+    SubmissionReadinessError,
     UnsupportedProviderError,
 )
 from app.services.autofill.field_mapper import FieldMappingItem, map_form_fields_to_candidate
@@ -83,6 +99,14 @@ from app.services.autofill.question_service import (
     extract_application_questions,
     is_answer_present,
     validate_and_normalize_answer,
+)
+from app.services.autofill.submission_service import (
+    SubmissionVerificationStatus,
+    compute_readiness_hash,
+    execute_controlled_ats_submission,
+    invalidate_submission_confirmation_on_diag,
+    is_confirmation_active,
+    validate_submission_readiness,
 )
 from app.services.autofill.url_validator import validate_external_application_url
 
@@ -264,10 +288,22 @@ async def cancel_autofill_session(
     session_id: uuid.UUID,
     user: User,
 ) -> AutofillSession:
-    """Cancel an active autofill session."""
+    """Cancel an active autofill session and invalidate any pending confirmation."""
     session = await get_autofill_session_by_id(db, session_id, user)
     if session.status == AutofillSessionStatus.SUBMITTED_VERIFIED.value:
         raise AutofillStateError("Cannot cancel an already verified submitted session.")
+    if session.status == AutofillSessionStatus.ASSISTANT_LAUNCHED.value:
+        raise AutofillStateError(
+            "Cannot cancel while active browser automation or submission is in progress."
+        )
+    if session.status == AutofillSessionStatus.SUBMISSION_UNCERTAIN.value:
+        raise AutofillStateError(
+            "Cannot cancel a session with an ambiguous external submission outcome; "
+            "verify externally first."
+        )
+    diag = dict(session.diagnostic_metadata or {})
+    invalidate_submission_confirmation_on_diag(diag)
+    session.diagnostic_metadata = diag
     session.status = AutofillSessionStatus.CANCELLED.value
     session.updated_at = datetime.now(UTC)
     await db.commit()
@@ -425,6 +461,7 @@ async def inspect_autofill_session(
         normalized_payload=session.normalized_payload or {},
         preserve_existing=True,
     )
+    invalidate_submission_confirmation_on_diag(diag)
     session.diagnostic_metadata = diag
 
     session.status = AutofillSessionStatus.CANDIDATE_REVIEW.value
@@ -675,6 +712,7 @@ async def execute_autofill_session(
         execution_results=[r.to_dict() for r in exec_result.field_results],
         preserve_existing=True,
     )
+    invalidate_submission_confirmation_on_diag(diag)
     session.diagnostic_metadata = diag
     session.status = AutofillSessionStatus.FIELDS_POPULATED.value
     session.updated_at = datetime.now(UTC)
@@ -1009,6 +1047,14 @@ def _persist_review_questions(
         "questions": questions,
         "summary": summary,
     }
+    invalidate_submission_confirmation_on_diag(diag)
+    if session.status == AutofillSessionStatus.AWAITING_CONFIRMATION.value:
+        has_exec = bool(extract_execution_snapshot(diag))
+        session.status = (
+            AutofillSessionStatus.FIELDS_POPULATED.value
+            if has_exec
+            else AutofillSessionStatus.CANDIDATE_REVIEW.value
+        )
     session.diagnostic_metadata = diag
     session.updated_at = datetime.now(UTC)
     return summary
@@ -1295,4 +1341,607 @@ def build_review_summary_response(session: AutofillSession) -> ReviewSummaryResp
         ),
         summary=ReviewSummarySchema.model_validate(summary),
         questions=[ApplicationQuestionSchema.model_validate(q) for q in questions],
+    )
+
+
+async def _get_session_with_owner_and_context(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    user: User,
+) -> tuple[AutofillSession, uuid.UUID, Opportunity, Application | None]:
+    """Load session with ownership verification alongside Opportunity & existing Application."""
+    session = await get_autofill_session_by_id(db, session_id, user)
+    prof_row = (
+        await db.execute(
+            select(CandidateProfile.user_id).where(
+                CandidateProfile.id == session.candidate_profile_id
+            )
+        )
+    ).scalar_one_or_none()
+    if prof_row is None:
+        raise CandidateProfileNotFoundError("Candidate profile for session could not be resolved.")
+
+    opp = (
+        await db.execute(select(Opportunity).where(Opportunity.id == session.opportunity_id))
+    ).scalar_one_or_none()
+    if opp is None:
+        raise OpportunityUnavailableError(
+            f"Opportunity '{session.opportunity_id}' is no longer available."
+        )
+
+    existing_app = (
+        await db.execute(
+            select(Application).where(
+                Application.candidate_profile_id == session.candidate_profile_id,
+                Application.opportunity_id == session.opportunity_id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    return session, prof_row, opp, existing_app
+
+
+async def evaluate_submission_readiness(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    user: User,
+    *,
+    resolve_dns: bool = False,
+) -> tuple[AutofillSession, SubmissionReadinessResponse]:
+    """Evaluate Phase 27.6 final submission readiness gates for an autofill session."""
+    session, session_owner_uid, _, existing_app = await _get_session_with_owner_and_context(
+        db, session_id, user
+    )
+    readiness = validate_submission_readiness(
+        session,
+        owner_user_id=user.id,
+        session_owner_user_id=session_owner_uid,
+        existing_application=existing_app,
+        resolve_dns=resolve_dns,
+    )
+    resp = SubmissionReadinessResponse(
+        session_id=session.id,
+        status=session.status,
+        ready=readiness.ready,
+        checks=[ReadinessCheckItemSchema.model_validate(c.to_dict()) for c in readiness.checks],
+        blocking_reasons=readiness.blocking_reasons,
+        warnings=readiness.warnings,
+        checked_at=readiness.checked_at,
+    )
+    return session, resp
+
+
+async def build_final_review_response(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    user: User,
+) -> FinalReviewResponse:
+    """Build complete Phase 27.6 FinalReviewResponse for candidate confirmation screen."""
+    session, session_owner_uid, opp, existing_app = await _get_session_with_owner_and_context(
+        db, session_id, user
+    )
+    readiness = validate_submission_readiness(
+        session,
+        owner_user_id=user.id,
+        session_owner_user_id=session_owner_uid,
+        existing_application=existing_app,
+        resolve_dns=False,
+    )
+    readiness_resp = SubmissionReadinessResponse(
+        session_id=session.id,
+        status=session.status,
+        ready=readiness.ready,
+        checks=[ReadinessCheckItemSchema.model_validate(c.to_dict()) for c in readiness.checks],
+        blocking_reasons=readiness.blocking_reasons,
+        warnings=readiness.warnings,
+        checked_at=readiness.checked_at,
+    )
+
+    payload = session.normalized_payload or {}
+    contact = payload.get("contact") if isinstance(payload.get("contact"), dict) else {}
+    links = payload.get("links") if isinstance(payload.get("links"), dict) else {}
+    candidate_summary = CandidateSubmissionSummarySchema(
+        full_name=contact.get("full_name"),
+        email=contact.get("email"),
+        phone=contact.get("phone"),
+        location=contact.get("location"),
+        linkedin_url=links.get("linkedin_url"),
+        github_url=links.get("github_url"),
+        portfolio_url=links.get("portfolio_url"),
+        education_count=len(payload.get("education") or []),
+        experience_count=len(payload.get("experiences") or []),
+        skills_count=len(payload.get("skills") or []),
+    )
+
+    exec_snap = extract_execution_snapshot(session.diagnostic_metadata)
+    raw_att = exec_snap.get("resume_attachment")
+    attachment = (
+        ResumeAttachmentResultSchema.model_validate(raw_att)
+        if isinstance(raw_att, dict)
+        else ResumeAttachmentResultSchema()
+    )
+
+    insp = extract_inspection_snapshot(session.diagnostic_metadata)
+    detected_fields = [f for f in (insp.get("detected_fields") or []) if isinstance(f, dict)]
+    exec_by_key = {
+        str(r.get("field_key")): r
+        for r in (exec_snap.get("field_results") or [])
+        if isinstance(r, dict) and r.get("field_key")
+    }
+    questions, _, _ = _ensure_session_questions_loaded(session)
+    q_by_key = {str(q.get("field_key")): q for q in questions}
+
+    required_fields: list[RequiredFieldStatusItemSchema] = []
+    for f in detected_fields:
+        if not f.get("required") or f.get("field_type") in ("submit", "button", "reset", "image"):
+            continue
+        fk = str(f.get("field_key") or "")
+        ex = exec_by_key.get(fk)
+        rq = q_by_key.get(fk)
+        populated = bool(
+            (ex and ex.get("status") in ("filled", "verified"))
+            or (
+                f.get("field_type") == "file"
+                and attachment.status in ("attached_verified", "attached")
+            )
+            or (rq and is_answer_present(rq.get("answer")))
+        )
+        confirmed = bool(
+            (rq and rq.get("confirmed"))
+            or (ex and ex.get("status") in ("filled", "verified") and rq is None)
+            or (
+                f.get("field_type") == "file"
+                and attachment.status in ("attached_verified", "attached")
+            )
+        )
+        source = (
+            str(rq.get("answer_source"))
+            if rq and is_answer_present(rq.get("answer"))
+            else (str(ex.get("mapping_source")) if ex and ex.get("mapping_source") else None)
+        )
+        required_fields.append(
+            RequiredFieldStatusItemSchema(
+                field_key=fk,
+                label=str(f.get("label") or fk),
+                field_type=str(f.get("field_type") or "text"),
+                populated=populated,
+                confirmed=confirmed,
+                source=source,
+            )
+        )
+
+    conf_valid, conf_reason, conf_data = is_confirmation_active(session, user.id)
+    confirmation_state = SubmissionConfirmationStateSchema(
+        confirmed=conf_valid,
+        confirmation_id=conf_data.get("confirmation_id") if conf_data else None,
+        confirmed_at=conf_data.get("confirmed_at") if conf_data else None,
+        confirmed_by_user_id=conf_data.get("confirmed_by_user_id") if conf_data else None,
+        session_id=str(session.id) if conf_data else None,
+        expires_at=conf_data.get("expires_at") if conf_data else None,
+        confirmation_note=conf_data.get("confirmation_note") if conf_data else None,
+        invalidated_reason=None if conf_valid else (conf_reason if conf_data else None),
+    )
+
+    sub_snap = extract_submission_meta_snapshot(session.diagnostic_metadata)
+    submission_result = build_submission_result_response(session) if sub_snap else None
+
+    return FinalReviewResponse(
+        session_id=session.id,
+        opportunity_id=session.opportunity_id,
+        company=opp.company,
+        job_title=opp.title,
+        ats_provider=session.ats_provider,
+        application_url=session.target_url,
+        status=session.status,
+        external_submission_warning=(
+            f"Continuing will submit your job application directly to external employer "
+            f"{opp.company} ({session.ats_provider.title()}). "
+            "Review all fields, attached resume, and screening answers carefully before confirming."
+        ),
+        candidate_summary=candidate_summary,
+        resume_attachment=attachment,
+        required_fields=required_fields,
+        screening_answers=[ApplicationQuestionSchema.model_validate(q) for q in questions],
+        readiness=readiness_resp,
+        confirmation=confirmation_state,
+        submission=submission_result,
+    )
+
+
+async def confirm_final_submission(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    user: User,
+    request: ConfirmSubmissionRequest,
+) -> ConfirmSubmissionResponse:
+    """
+    Record an explicit, server-authorized final confirmation bound to user & session.
+    Blocks duplicate confirmations, expired/cancelled/submitted sessions, and unready forms.
+    """
+    if not settings.AUTOFILL_ENABLED:
+        raise AutofillDisabledError(
+            "External application autofill submission is currently disabled in system settings."
+        )
+
+    if not request.acknowledge_external_submission or not request.reviewed_summary_acknowledged:
+        raise SubmissionConfirmationError(
+            "Both external submission acknowledgement and final review confirmation are required."
+        )
+
+    session, session_owner_uid, _, existing_app = await _get_session_with_owner_and_context(
+        db, session_id, user
+    )
+
+    if session.status == AutofillSessionStatus.SUBMITTED_VERIFIED.value:
+        raise AutofillStateError("Application has already been submitted and verified.")
+    if session.status == AutofillSessionStatus.SUBMISSION_UNCERTAIN.value:
+        raise AutofillStateError(
+            "Session has an ambiguous previous submission outcome and cannot be re-confirmed."
+        )
+    if session.status == AutofillSessionStatus.CANCELLED.value:
+        raise AutofillStateError("Cancelled autofill session cannot be confirmed.")
+    if session.status == AutofillSessionStatus.ASSISTANT_LAUNCHED.value:
+        raise AutofillStateError("Autofill automation is currently running for this session.")
+
+    # Prevent duplicate confirmations if an active valid confirmation already exists
+    already_confirmed, _, _ = is_confirmation_active(session, user.id)
+    if session.status == AutofillSessionStatus.AWAITING_CONFIRMATION.value and already_confirmed:
+        raise AutofillStateError(
+            "Final submission has already been explicitly confirmed for this session."
+        )
+
+    readiness = validate_submission_readiness(
+        session,
+        owner_user_id=user.id,
+        session_owner_user_id=session_owner_uid,
+        existing_application=existing_app,
+        resolve_dns=False,
+    )
+    if not readiness.ready:
+        raise SubmissionReadinessError(
+            readiness.blocking_reasons[0],
+            blocking_reasons=readiness.blocking_reasons,
+        )
+
+    now = datetime.now(UTC)
+    sess_exp = session.expires_at
+    if sess_exp.tzinfo is None:
+        sess_exp = sess_exp.replace(tzinfo=UTC)
+    conf_exp = min(sess_exp, now + timedelta(minutes=15))
+
+    confirmation_id = str(uuid.uuid4())
+    readiness_hash = compute_readiness_hash(session)
+
+    diag = dict(session.diagnostic_metadata or {})
+    sub = extract_submission_snapshot_dict(diag)
+    sub["confirmation"] = {
+        "confirmed": True,
+        "confirmation_id": confirmation_id,
+        "confirmed_at": now.isoformat(),
+        "confirmed_by_user_id": str(user.id),
+        "session_id": str(session.id),
+        "readiness_hash": readiness_hash,
+        "expires_at": conf_exp.isoformat(),
+        "confirmation_note": request.confirmation_note,
+    }
+    sub["verification_status"] = SubmissionVerificationStatus.PENDING.value
+    sub["errors"] = []
+    diag["submission"] = sub
+
+    session.diagnostic_metadata = diag
+    session.status = AutofillSessionStatus.AWAITING_CONFIRMATION.value
+    session.updated_at = now
+    await db.commit()
+    await db.refresh(session)
+
+    logger.info(
+        "[autofill.submission] Explicit confirmation %s recorded for session %s",
+        confirmation_id,
+        session.id,
+    )
+    return ConfirmSubmissionResponse(
+        session_id=session.id,
+        status=session.status,
+        confirmed=True,
+        confirmation_id=confirmation_id,
+        confirmed_at=now.isoformat(),
+        confirmed_by_user_id=str(user.id),
+        expires_at=conf_exp.isoformat(),
+    )
+
+
+def extract_submission_snapshot_dict(diag: dict[str, Any]) -> dict[str, Any]:
+    """Return a mutable copy of diag['submission']."""
+    raw = diag.get("submission")
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+async def record_verified_application_tracking(
+    db: AsyncSession,
+    session: AutofillSession,
+    *,
+    submitted_at: datetime,
+    confirmation_reference: str | None,
+    confirmation_url: str | None,
+) -> Application:
+    """
+    Create or upgrade internal Application tracking record strictly after external
+    submission has been verified. Never creates duplicate rows per (candidate, opportunity).
+    """
+    existing = (
+        await db.execute(
+            select(Application).where(
+                Application.candidate_profile_id == session.candidate_profile_id,
+                Application.opportunity_id == session.opportunity_id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    audit_parts = [
+        f"Verified external application via {session.ats_provider}",
+        f"session={session.id}",
+    ]
+    if confirmation_reference:
+        audit_parts.append(f"ref={confirmation_reference}")
+    if confirmation_url:
+        audit_parts.append(f"url={confirmation_url[:200]}")
+    audit_note = " | ".join(audit_parts)
+
+    if existing is None:
+        app_row = Application(
+            candidate_profile_id=session.candidate_profile_id,
+            opportunity_id=session.opportunity_id,
+            status=ApplicationStatus.APPLIED,
+            applied_date=submitted_at.date(),
+            notes=audit_note,
+        )
+        db.add(app_row)
+        await db.flush()
+        db.add(
+            ApplicationStatusHistory(
+                application_id=app_row.id,
+                status=ApplicationStatus.APPLIED,
+                notes=audit_note,
+            )
+        )
+        await cache.invalidate_prefix(f"apps:list:{session.candidate_profile_id}")
+        return app_row
+
+    if existing.status == ApplicationStatus.SAVED:
+        existing.status = ApplicationStatus.APPLIED
+        existing.applied_date = existing.applied_date or submitted_at.date()
+        existing.notes = f"{existing.notes}\n{audit_note}".strip() if existing.notes else audit_note
+        db.add(
+            ApplicationStatusHistory(
+                application_id=existing.id,
+                status=ApplicationStatus.APPLIED,
+                notes=audit_note,
+            )
+        )
+    else:
+        existing.notes = f"{existing.notes}\n{audit_note}".strip() if existing.notes else audit_note
+        db.add(
+            ApplicationStatusHistory(
+                application_id=existing.id,
+                status=existing.status,
+                notes=f"Confirmed external submission recorded: {audit_note}",
+            )
+        )
+
+    await cache.invalidate_prefix(f"apps:list:{session.candidate_profile_id}")
+    return existing
+
+
+async def submit_confirmed_application(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    user: User,
+    request: SubmitApplicationRequest | None = None,
+    *,
+    headless: bool | None = None,
+    resolve_dns: bool = True,
+    upload_dir: str | None = None,
+) -> AutofillSession:
+    """
+    Execute user-confirmed external ATS application submission & verify outcome.
+    Updates internal Application tracking strictly when verified evidence confirms submission.
+    """
+    if not settings.AUTOFILL_ENABLED:
+        raise AutofillDisabledError(
+            "External application submission is currently disabled in system settings."
+        )
+
+    session, session_owner_uid, _, existing_app = await _get_session_with_owner_and_context(
+        db, session_id, user
+    )
+
+    if session.status == AutofillSessionStatus.SUBMITTED_VERIFIED.value:
+        raise AutofillStateError("Application has already been submitted and verified.")
+    if session.status == AutofillSessionStatus.SUBMISSION_UNCERTAIN.value:
+        raise AutofillStateError(
+            "Previous submission outcome is uncertain/unknown; "
+            "duplicate automated submission is blocked."
+        )
+    if session.status == AutofillSessionStatus.ASSISTANT_LAUNCHED.value:
+        raise AutofillStateError(
+            "Submission or browser automation is already running for this session."
+        )
+    if session.status == AutofillSessionStatus.CANCELLED.value:
+        raise AutofillStateError("Cancelled autofill session cannot be submitted.")
+
+    req = request or SubmitApplicationRequest()
+    conf_ok, conf_err, conf_data = is_confirmation_active(
+        session,
+        user.id,
+        confirmation_id=req.confirmation_id,
+    )
+    if not conf_ok:
+        raise SubmissionConfirmationError(
+            conf_err or "Explicit submission confirmation is invalid."
+        )
+
+    # Re-validate destination URL and full readiness immediately prior to submission
+    canonical_url, verified_ips = validate_external_application_url(
+        session.target_url,
+        resolve_dns=resolve_dns,
+    )
+    readiness = validate_submission_readiness(
+        session,
+        owner_user_id=user.id,
+        session_owner_user_id=session_owner_uid,
+        existing_application=existing_app,
+        resolve_dns=resolve_dns,
+    )
+    if not readiness.ready:
+        raise SubmissionReadinessError(
+            readiness.blocking_reasons[0],
+            blocking_reasons=readiness.blocking_reasons,
+        )
+
+    resume_obj: Resume | None = None
+    if session.resume_id is not None:
+        resume_obj = (
+            await db.execute(
+                select(Resume).where(
+                    Resume.id == session.resume_id,
+                    Resume.candidate_profile_id == session.candidate_profile_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if resume_obj is None:
+            raise ResumeNotFoundError("Selected resume is missing or unauthorized for submission.")
+
+    # Acquire concurrency lock immediately prior to launching Playwright
+    lock_now = datetime.now(UTC)
+    diag = dict(session.diagnostic_metadata or {})
+    sub = extract_submission_snapshot_dict(diag)
+    sub["verification_status"] = SubmissionVerificationStatus.SUBMITTING.value
+    sub["attempted_at"] = lock_now.isoformat()
+    diag["verified_ips"] = verified_ips
+    diag["submission"] = sub
+    session.diagnostic_metadata = diag
+    session.status = AutofillSessionStatus.ASSISTANT_LAUNCHED.value
+    session.updated_at = lock_now
+    await db.commit()
+    await db.refresh(session)
+
+    # Execute Playwright submission with verified confirmation
+    outcome = await execute_controlled_ats_submission(
+        session=session,
+        resume=resume_obj,
+        canonical_url=canonical_url,
+        headless=headless,
+        resolve_dns=resolve_dns,
+        upload_dir=upload_dir,
+    )
+
+    await db.refresh(session)
+    if session.status == AutofillSessionStatus.CANCELLED.value:
+        raise AutofillStateError("Session was cancelled while submission ran.")
+
+    finish_now = datetime.now(UTC)
+    diag = dict(session.diagnostic_metadata or {})
+    sub = extract_submission_snapshot_dict(diag)
+    sub["verification_status"] = outcome.verification_status
+    sub["submitted_verified"] = outcome.submitted_verified
+    sub["submitted_at"] = outcome.submitted_at
+    sub["confirmation_reference"] = outcome.confirmation_reference
+    sub["confirmation_url"] = outcome.confirmation_url
+    sub["evidence"] = outcome.evidence
+    sub["errors"] = outcome.errors
+    sub["manual_intervention_reason"] = outcome.manual_intervention_reason
+    sub["message"] = outcome.message
+    sub["retry_allowed"] = outcome.retry_allowed
+    if conf_data:
+        sub["confirmation"] = conf_data
+
+    # Invalidate reusable confirmation token if submission failed before completing
+    if outcome.verification_status == SubmissionVerificationStatus.SUBMISSION_FAILED.value:
+        sub["confirmation"] = None
+
+    # Record internal Application tracking ONLY after verified external confirmation
+    if outcome.submitted_verified:
+        sub_dt = (
+            datetime.fromisoformat(outcome.submitted_at) if outcome.submitted_at else finish_now
+        )
+        tracked_app = await record_verified_application_tracking(
+            db,
+            session,
+            submitted_at=sub_dt,
+            confirmation_reference=outcome.confirmation_reference,
+            confirmation_url=outcome.confirmation_url,
+        )
+        sub["application_id"] = str(tracked_app.id)
+
+    diag["submission"] = sub
+    session.diagnostic_metadata = diag
+    session.status = outcome.session_status
+    session.updated_at = finish_now
+    await db.commit()
+    await db.refresh(session)
+
+    logger.info(
+        "[autofill.submission] Session %s (%s): verification=%s verified=%s ref=%s app=%s",
+        session.id,
+        session.ats_provider,
+        outcome.verification_status,
+        outcome.submitted_verified,
+        outcome.confirmation_reference or "none",
+        sub.get("application_id") or "none",
+    )
+    return session
+
+
+def build_submission_result_response(session: AutofillSession) -> SubmissionResultResponse:
+    """Build SubmissionResultResponse from persisted session telemetry."""
+    sub = extract_submission_meta_snapshot(session.diagnostic_metadata)
+    raw_app = sub.get("application_id")
+    app_uuid = None
+    if raw_app:
+        try:
+            app_uuid = uuid.UUID(str(raw_app))
+        except ValueError:
+            app_uuid = None
+
+    return SubmissionResultResponse(
+        session_id=session.id,
+        opportunity_id=session.opportunity_id,
+        ats_provider=session.ats_provider,
+        target_url=session.target_url,
+        status=session.status,
+        verification_status=str(
+            sub.get("verification_status") or SubmissionVerificationStatus.PENDING.value
+        ),
+        submitted_verified=bool(sub.get("submitted_verified", False)),
+        submitted_at=sub.get("submitted_at"),
+        confirmation_reference=sub.get("confirmation_reference"),
+        confirmation_url=sub.get("confirmation_url"),
+        application_id=app_uuid,
+        evidence=list(sub.get("evidence") or []),
+        errors=list(sub.get("errors") or []),
+        manual_intervention_reason=sub.get("manual_intervention_reason"),
+        retry_allowed=bool(sub.get("retry_allowed", False)),
+        message=str(sub.get("message") or ""),
+    )
+
+
+def build_submission_verification_response(
+    session: AutofillSession,
+) -> SubmissionVerificationResponse:
+    """Build SubmissionVerificationResponse from persisted session telemetry."""
+    res = build_submission_result_response(session)
+    return SubmissionVerificationResponse(
+        session_id=res.session_id,
+        opportunity_id=res.opportunity_id,
+        status=res.status,
+        verification_status=res.verification_status,
+        submitted_verified=res.submitted_verified,
+        submitted_at=res.submitted_at,
+        confirmation_reference=res.confirmation_reference,
+        confirmation_url=res.confirmation_url,
+        application_id=res.application_id,
+        evidence=res.evidence,
+        errors=res.errors,
+        manual_intervention_reason=res.manual_intervention_reason,
+        retry_allowed=res.retry_allowed,
     )

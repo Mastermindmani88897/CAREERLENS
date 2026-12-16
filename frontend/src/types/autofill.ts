@@ -1,5 +1,5 @@
 /**
- * TypeScript interfaces for Phase 27 External Application Autofill (Phases 27.2 - 27.5).
+ * TypeScript interfaces for Phase 27 External Application Autofill (Phases 27.2 - 27.6).
  * Mirrors backend schemas from app/schemas/autofill.py.
  */
 
@@ -100,6 +100,11 @@ export interface AutofillSessionResponse {
   reviewed_at?: string | null
   review_summary?: ReviewSummary | null
   questions?: ApplicationQuestion[]
+  confirmation_state?: SubmissionConfirmationState | null
+  verification_status?: SubmissionVerificationStatus | string | null
+  confirmation_reference?: string | null
+  submitted_at?: string | null
+  linked_application_id?: string | null
 }
 
 export interface AutofillPreviewResponse {
@@ -362,4 +367,137 @@ export interface ReviewSummaryResponse {
   notice: string
   summary: ReviewSummary
   questions: ApplicationQuestion[]
+}
+
+export type SubmissionVerificationStatus =
+  | 'pending'
+  | 'submitting'
+  | 'submitted_verified'
+  | 'submission_failed'
+  | 'verification_pending'
+  | 'manual_intervention_required'
+  | 'submission_unknown'
+
+export interface ReadinessCheckItem {
+  check: string
+  passed: boolean
+  message: string
+  severity: 'blocking' | 'warning' | string
+}
+
+export interface SubmissionReadinessResponse {
+  session_id: string
+  status: string
+  ready: boolean
+  checks: ReadinessCheckItem[]
+  blocking_reasons: string[]
+  warnings: string[]
+  checked_at?: string | null
+}
+
+export interface SubmissionConfirmationState {
+  confirmed: boolean
+  confirmation_id?: string | null
+  confirmed_at?: string | null
+  confirmed_by_user_id?: string | null
+  session_id?: string | null
+  expires_at?: string | null
+  confirmation_note?: string | null
+  invalidated_reason?: string | null
+}
+
+export interface CandidateSubmissionSummary {
+  full_name?: string | null
+  email?: string | null
+  phone?: string | null
+  location?: string | null
+  linkedin_url?: string | null
+  github_url?: string | null
+  portfolio_url?: string | null
+  education_count: number
+  experience_count: number
+  skills_count: number
+}
+
+export interface RequiredFieldStatusItem {
+  field_key: string
+  label: string
+  field_type: string
+  populated: boolean
+  confirmed: boolean
+  source?: string | null
+}
+
+export interface ConfirmSubmissionRequest {
+  acknowledge_external_submission: boolean
+  reviewed_summary_acknowledged: boolean
+  confirmation_note?: string | null
+}
+
+export interface ConfirmSubmissionResponse {
+  session_id: string
+  status: string
+  confirmed: boolean
+  confirmation_id: string
+  confirmed_at: string
+  confirmed_by_user_id: string
+  expires_at: string
+  notice: string
+}
+
+export interface SubmitApplicationRequest {
+  confirmation_id?: string | null
+}
+
+export interface SubmissionResultResponse {
+  session_id: string
+  opportunity_id: string
+  ats_provider: string
+  target_url: string
+  status: string
+  verification_status: SubmissionVerificationStatus | string
+  submitted_verified: boolean
+  submitted_at?: string | null
+  confirmation_reference?: string | null
+  confirmation_url?: string | null
+  application_id?: string | null
+  evidence: string[]
+  errors: string[]
+  manual_intervention_reason?: string | null
+  retry_allowed: boolean
+  message: string
+}
+
+export interface SubmissionVerificationResponse {
+  session_id: string
+  opportunity_id: string
+  status: string
+  verification_status: SubmissionVerificationStatus | string
+  submitted_verified: boolean
+  submitted_at?: string | null
+  confirmation_reference?: string | null
+  confirmation_url?: string | null
+  application_id?: string | null
+  evidence: string[]
+  errors: string[]
+  manual_intervention_reason?: string | null
+  retry_allowed: boolean
+}
+
+export interface FinalReviewResponse {
+  session_id: string
+  opportunity_id: string
+  company: string
+  job_title: string
+  ats_provider: string
+  application_url: string
+  status: string
+  external_submission_warning: string
+  candidate_summary: CandidateSubmissionSummary
+  resume_attachment: ResumeAttachmentResult
+  required_fields: RequiredFieldStatusItem[]
+  screening_answers: ApplicationQuestion[]
+  readiness: SubmissionReadinessResponse
+  confirmation: SubmissionConfirmationState
+  submission?: SubmissionResultResponse | null
 }

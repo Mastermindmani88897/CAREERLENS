@@ -606,3 +606,33 @@ All `/api/v1/autofill/*` endpoints require `Authorization: Bearer <token>`, cand
 - **Endpoint**: `GET /api/v1/autofill/{session_id}/review`
 - **Authentication**: Required (`Bearer <token>`)
 - **Purpose**: Returns `ReviewSummaryResponse` containing the full saved review draft, question states, unanswered required questions list, readiness flags, and explicit non-submission notice.
+
+#### 64. Validate Final Submission Readiness (Phase 27.6)
+- **Endpoint**: `GET /api/v1/autofill/{session_id}/readiness`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Evaluates mandatory submission preconditions (`session_ownership`, `not_already_submitted`, `session_active_state`, `no_duplicate_application`, `ats_url_valid`, `form_inspected`, `required_fields_populated`, `required_resume_attached`, `required_questions_answered`, `required_questions_confirmed`, `no_unresolved_uncertain_mappings`, `no_missing_required_fields`) and returns `SubmissionReadinessResponse`.
+
+#### 65. Get Final Application Review Screen
+- **Endpoint**: `GET /api/v1/autofill/{session_id}/final-review`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Returns `FinalReviewResponse` combining employer company/job title, destination URL, explicit external submission warning, sanitized candidate summary, resume attachment status, required fields checklist, screening answers, readiness gates, and active confirmation state.
+
+#### 66. Explicitly Confirm Final Application Submission
+- **Endpoint**: `POST /api/v1/autofill/{session_id}/confirm-submission`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Validates `acknowledge_external_submission` & `reviewed_summary_acknowledged` (`ConfirmSubmissionRequest`), verifies readiness gates, binds a SHA-256 readiness fingerprint and expiring `confirmation_id` to the user & session, rejects duplicate confirmations (`409 Conflict`), and transitions session status to `awaiting_confirmation`.
+
+#### 67. Submit Confirmed External Application & Verify Outcome
+- **Endpoint**: `POST /api/v1/autofill/{session_id}/submit`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Enforces server-side confirmation validation and concurrency locking (`409 Conflict` when already submitted, uncertain, or in progress), re-validates destination URL, applies verified profile & confirmed screening answers plus authorized resume in `SecureBrowserSession`, activates the verified ATS Submit button (never bypassing CAPTCHA/auth), verifies confirmation evidence (`submitted_verified`, `submission_failed`, `verification_pending`, `manual_intervention_required`, `submission_unknown`), and updates internal `Application` tracking strictly on verified confirmation.
+
+#### 68. Get Submission Status
+- **Endpoint**: `GET /api/v1/autofill/{session_id}/submission`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Returns `SubmissionResultResponse` containing granular `verification_status`, confirmation reference, confirmation URL, evidence, errors, and retry eligibility.
+
+#### 69. Get Submission Verification & Tracking Link
+- **Endpoint**: `GET /api/v1/autofill/{session_id}/verification`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Returns `SubmissionVerificationResponse` detailing verified confirmation evidence and linked internal `application_id` created/updated after verified submission.

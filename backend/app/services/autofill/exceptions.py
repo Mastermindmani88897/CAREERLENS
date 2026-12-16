@@ -75,3 +75,19 @@ class AnswerValidationError(AutofillError):
     def __init__(self, message: str, field_errors: dict[str, str] | None = None) -> None:
         super().__init__(message)
         self.field_errors = field_errors or {}
+
+
+class SubmissionReadinessError(AutofillError):
+    """Raised when final readiness validation blocks application confirmation or submission."""
+
+    def __init__(
+        self,
+        message: str,
+        blocking_reasons: list[str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.blocking_reasons = blocking_reasons or []
+
+
+class SubmissionConfirmationError(AutofillError):
+    """Raised when explicit user confirmation is missing, unacknowledged, stale, or duplicated."""

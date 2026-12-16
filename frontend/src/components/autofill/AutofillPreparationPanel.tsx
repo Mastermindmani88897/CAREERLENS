@@ -1,12 +1,12 @@
 /**
- * AutofillPreparationPanel for Phases 27.3, 27.4 & 27.5.
+ * AutofillPreparationPanel for Phases 27.3 - 27.6.
  * Enables authenticated candidates to:
  * - Prepare an ATS autofill session
  * - Launch Playwright form inspection and review mappings/missing fields
- * - Execute automated form filling + resume attachment (strictly without submitting)
- * - Review unanswered screening questions, confirm suggested/candidate answers (draft only)
- * - Inspect filled, verified, skipped, and failed fields + resume attachment status
- * - Cancel active sessions
+ * - Execute automated form filling + resume attachment (without submitting)
+ * - Review unanswered screening questions & confirm answers
+ * - Run readiness checks, explicitly confirm submission, submit & verify confirmation
+ * - Inspect filled, verified, skipped, and failed fields + cancel active sessions
  */
 
 import * as React from 'react'
@@ -35,6 +35,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { AutofillFinalSubmissionSection } from '@/components/autofill/AutofillFinalSubmissionSection'
 import { AutofillReviewSection } from '@/components/autofill/AutofillReviewSection'
 import {
   AutofillError,
@@ -50,6 +51,7 @@ import type {
   AutofillSessionResponse,
   ReviewSummary,
   ReviewSummaryResponse,
+  SubmissionResultResponse,
 } from '@/types/autofill'
 
 interface AutofillPreparationPanelProps {
@@ -107,7 +109,7 @@ export function AutofillPreparationPanel({
   const [reviewSummary, setReviewSummary] =
     React.useState<ReviewSummary | null>(null)
   const [activeTab, setActiveTab] = React.useState<
-    'mappings' | 'fields' | 'execution' | 'questions'
+    'mappings' | 'fields' | 'execution' | 'questions' | 'final_submit'
   >('mappings')
   const [preparing, setPreparing] = React.useState(false)
   const [inspecting, setInspecting] = React.useState(false)
@@ -254,6 +256,10 @@ export function AutofillPreparationPanel({
         : prev
     )
   }
+
+  const isTerminalSubmission =
+    session?.status === 'submitted_verified' ||
+    session?.status === 'submission_uncertain'
 
   const filledAndVerifiedFields =
     execution?.field_results.filter(
@@ -405,7 +411,9 @@ export function AutofillPreparationPanel({
                   size="sm"
                   variant={preview ? 'outline' : 'default'}
                   onClick={() => void handleInspect()}
-                  disabled={inspecting || executing || cancelling}
+                  disabled={
+                    inspecting || executing || cancelling || isTerminalSubmission
+                  }
                   data-testid="inspect-autofill-btn"
                 >
                   {inspecting ? (
@@ -431,7 +439,12 @@ export function AutofillPreparationPanel({
                     onClick={() =>
                       void handleExecuteAutofill(Boolean(execution))
                     }
-                    disabled={inspecting || executing || cancelling}
+                    disabled={
+                      inspecting ||
+                      executing ||
+                      cancelling ||
+                      isTerminalSubmission
+                    }
                     data-testid="start-autofill-btn"
                   >
                     {executing ? (
@@ -459,7 +472,7 @@ export function AutofillPreparationPanel({
                   size="sm"
                   variant="outline"
                   onClick={() => void handleCancel()}
-                  disabled={inspecting || cancelling}
+                  disabled={inspecting || cancelling || isTerminalSubmission}
                   data-testid="cancel-autofill-btn"
                 >
                   <XCircle className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
@@ -742,6 +755,18 @@ export function AutofillPreparationPanel({
                           ? ` (${reviewSummary.answered_count}/${reviewSummary.total_questions})`
                           : ''}
                       </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={
+                          activeTab === 'final_submit' ? 'default' : 'ghost'
+                        }
+                        onClick={() => setActiveTab('final_submit')}
+                        className="h-7 text-xs"
+                        data-testid="tab-final-submit"
+                      >
+                        Final Review & Submit
+                      </Button>
                     </div>
 
                     {activeTab === 'execution' && execution && (
@@ -963,6 +988,38 @@ export function AutofillPreparationPanel({
                         initialQuestions={reviewQuestions}
                         initialSummary={reviewSummary}
                         onReviewUpdated={handleReviewUpdated}
+                      />
+                    )}
+
+                    {activeTab === 'final_submit' && session && (
+                      <AutofillFinalSubmissionSection
+                        sessionId={session.id}
+                        sessionStatus={session.status}
+                        onNavigateTab={(tab) => setActiveTab(tab)}
+                        onSessionStatusChanged={(
+                          nextStatus,
+                          subRes?: SubmissionResultResponse | null
+                        ) => {
+                          setSession((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  status: nextStatus,
+                                  verification_status:
+                                    subRes?.verification_status ??
+                                    prev.verification_status,
+                                  confirmation_reference:
+                                    subRes?.confirmation_reference ??
+                                    prev.confirmation_reference,
+                                  submitted_at:
+                                    subRes?.submitted_at ?? prev.submitted_at,
+                                  linked_application_id:
+                                    subRes?.application_id ??
+                                    prev.linked_application_id,
+                                }
+                              : prev
+                          )
+                        }}
                       />
                     )}
                   </div>

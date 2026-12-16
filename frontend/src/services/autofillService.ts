@@ -11,13 +11,20 @@ import type {
   AutofillPreviewResponse,
   AutofillSessionResponse,
   ConfirmAnswersRequest,
+  ConfirmSubmissionRequest,
+  ConfirmSubmissionResponse,
   DetectedFieldsResponse,
   ExecutionFieldResultsResponse,
   ExecutionSummaryResponse,
   FieldMappingsResponse,
+  FinalReviewResponse,
   MissingFieldsResponse,
   ReviewSummaryResponse,
   SaveAnswersRequest,
+  SubmissionReadinessResponse,
+  SubmissionResultResponse,
+  SubmissionVerificationResponse,
+  SubmitApplicationRequest,
   SuggestedAnswersResponse,
   UpdateSingleAnswerRequest,
 } from '@/types/autofill'
@@ -401,6 +408,76 @@ export async function getReviewSummary(
 ): Promise<ReviewSummaryResponse> {
   return requestAutofillJson<ReviewSummaryResponse>(
     `/api/v1/autofill/${encodeURIComponent(sessionId)}/review`,
+    'GET',
+    token
+  )
+}
+
+export async function getSubmissionReadiness(
+  sessionId: string,
+  token?: string
+): Promise<SubmissionReadinessResponse> {
+  return requestAutofillJson<SubmissionReadinessResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/readiness`,
+    'GET',
+    token
+  )
+}
+
+export async function getFinalReview(
+  sessionId: string,
+  token?: string
+): Promise<FinalReviewResponse> {
+  return requestAutofillJson<FinalReviewResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/final-review`,
+    'GET',
+    token
+  )
+}
+
+export async function confirmFinalSubmission(
+  sessionId: string,
+  payload: ConfirmSubmissionRequest,
+  token?: string
+): Promise<ConfirmSubmissionResponse> {
+  return requestAutofillJson<ConfirmSubmissionResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/confirm-submission`,
+    'POST',
+    token,
+    payload
+  )
+}
+
+export async function submitConfirmedApplication(
+  sessionId: string,
+  payload: SubmitApplicationRequest = {},
+  token?: string
+): Promise<SubmissionResultResponse> {
+  return requestAutofillJson<SubmissionResultResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/submit`,
+    'POST',
+    token,
+    payload
+  )
+}
+
+export async function getSubmissionStatus(
+  sessionId: string,
+  token?: string
+): Promise<SubmissionResultResponse> {
+  return requestAutofillJson<SubmissionResultResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/submission`,
+    'GET',
+    token
+  )
+}
+
+export async function getSubmissionVerification(
+  sessionId: string,
+  token?: string
+): Promise<SubmissionVerificationResponse> {
+  return requestAutofillJson<SubmissionVerificationResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/verification`,
     'GET',
     token
   )

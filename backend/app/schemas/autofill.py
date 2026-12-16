@@ -1,5 +1,5 @@
 """
-Pydantic schemas for Phase 27 External Application Autofill (Phases 27.2, 27.3, 27.4 & 27.5).
+Pydantic schemas for Phase 27 External Application Autofill (Phases 27.2 - 27.6).
 """
 
 from __future__ import annotations
@@ -217,6 +217,13 @@ def extract_review_snapshot(diagnostic_metadata: dict[str, Any] | None) -> dict[
     return raw if isinstance(raw, dict) else {}
 
 
+def extract_submission_meta_snapshot(diagnostic_metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Safely extract Phase 27.6 submission & confirmation data from diagnostic_metadata."""
+    meta = diagnostic_metadata or {}
+    raw = meta.get("submission")
+    return raw if isinstance(raw, dict) else {}
+
+
 class UnansweredRequiredQuestionSchema(BaseModel):
     """Reference to a required screening or application question still lacking an answer."""
 
@@ -359,6 +366,180 @@ class ReviewSummaryResponse(BaseModel):
     questions: list[ApplicationQuestionSchema] = Field(default_factory=list)
 
 
+class ReadinessCheckItemSchema(BaseModel):
+    """Single final-submission readiness gate result."""
+
+    check: str
+    passed: bool
+    message: str
+    severity: str = "blocking"
+
+
+class SubmissionReadinessResponse(BaseModel):
+    """Response for GET /api/v1/autofill/{session_id}/readiness."""
+
+    session_id: uuid.UUID
+    status: str
+    ready: bool = False
+    checks: list[ReadinessCheckItemSchema] = Field(default_factory=list)
+    blocking_reasons: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    checked_at: str | None = None
+
+
+class SubmissionConfirmationStateSchema(BaseModel):
+    """Explicit candidate confirmation telemetry bound to user & session."""
+
+    confirmed: bool = False
+    confirmation_id: str | None = None
+    confirmed_at: str | None = None
+    confirmed_by_user_id: str | None = None
+    session_id: str | None = None
+    expires_at: str | None = None
+    confirmation_note: str | None = None
+    invalidated_reason: str | None = None
+
+
+class CandidateSubmissionSummarySchema(BaseModel):
+    """Sanitized summary of verified candidate data being submitted."""
+
+    full_name: str | None = None
+    email: str | None = None
+    phone: str | None = None
+    location: str | None = None
+    linkedin_url: str | None = None
+    github_url: str | None = None
+    portfolio_url: str | None = None
+    education_count: int = 0
+    experience_count: int = 0
+    skills_count: int = 0
+
+
+class RequiredFieldStatusItemSchema(BaseModel):
+    """Status summary for a required external form field."""
+
+    field_key: str
+    label: str
+    field_type: str
+    populated: bool = False
+    confirmed: bool = False
+    source: str | None = None
+
+
+class ConfirmSubmissionRequest(BaseModel):
+    """Explicit final confirmation payload required prior to submission."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    acknowledge_external_submission: bool = Field(
+        ...,
+        description=(
+            "Must explicitly be True acknowledging live submission to external employer ATS."
+        ),
+    )
+    reviewed_summary_acknowledged: bool = Field(
+        ...,
+        description=(
+            "Must explicitly be True confirming all reviewed details and screening answers."
+        ),
+    )
+    confirmation_note: str | None = Field(default=None, max_length=500)
+
+
+class ConfirmSubmissionResponse(BaseModel):
+    """Response for POST /api/v1/autofill/{session_id}/confirm-submission."""
+
+    session_id: uuid.UUID
+    status: str
+    confirmed: bool
+    confirmation_id: str
+    confirmed_at: str
+    confirmed_by_user_id: str
+    expires_at: str
+    notice: str = (
+        "Final application submission has been explicitly confirmed. "
+        "Trigger submission when ready to send to the external employer."
+    )
+
+
+class SubmitApplicationRequest(BaseModel):
+    """Optional verification token payload when triggering confirmed external submission."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirmation_id: str | None = Field(
+        default=None,
+        description=(
+            "Optional confirmation_id from confirm-submission for strict replay/match check."
+        ),
+    )
+
+
+class SubmissionResultResponse(BaseModel):
+    """Response for POST /submit and GET /submission."""
+
+    session_id: uuid.UUID
+    opportunity_id: uuid.UUID
+    ats_provider: str
+    target_url: str
+    status: str
+    verification_status: str = "pending"
+    submitted_verified: bool = False
+    submitted_at: str | None = None
+    confirmation_reference: str | None = None
+    confirmation_url: str | None = None
+    application_id: uuid.UUID | None = None
+    evidence: list[str] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+    manual_intervention_reason: str | None = None
+    retry_allowed: bool = False
+    message: str = ""
+
+
+class SubmissionVerificationResponse(BaseModel):
+    """Response for GET /api/v1/autofill/{session_id}/verification."""
+
+    session_id: uuid.UUID
+    opportunity_id: uuid.UUID
+    status: str
+    verification_status: str = "pending"
+    submitted_verified: bool = False
+    submitted_at: str | None = None
+    confirmation_reference: str | None = None
+    confirmation_url: str | None = None
+    application_id: uuid.UUID | None = None
+    evidence: list[str] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+    manual_intervention_reason: str | None = None
+    retry_allowed: bool = False
+
+
+class FinalReviewResponse(BaseModel):
+    """Comprehensive Phase 27.6 final review screen response before submission."""
+
+    session_id: uuid.UUID
+    opportunity_id: uuid.UUID
+    company: str
+    job_title: str
+    ats_provider: str
+    application_url: str
+    status: str
+    external_submission_warning: str
+    candidate_summary: CandidateSubmissionSummarySchema = Field(
+        default_factory=CandidateSubmissionSummarySchema
+    )
+    resume_attachment: ResumeAttachmentResultSchema = Field(
+        default_factory=ResumeAttachmentResultSchema
+    )
+    required_fields: list[RequiredFieldStatusItemSchema] = Field(default_factory=list)
+    screening_answers: list[ApplicationQuestionSchema] = Field(default_factory=list)
+    readiness: SubmissionReadinessResponse
+    confirmation: SubmissionConfirmationStateSchema = Field(
+        default_factory=SubmissionConfirmationStateSchema
+    )
+    submission: SubmissionResultResponse | None = None
+
+
 class AutofillSessionResponse(BaseModel):
     """Structured response detailing the prepared/inspected/executed autofill session."""
 
@@ -402,6 +583,13 @@ class AutofillSessionResponse(BaseModel):
     reviewed_at: str | None = None
     review_summary: ReviewSummarySchema | None = None
     questions: list[ApplicationQuestionSchema] = Field(default_factory=list)
+
+    # Phase 27.6 confirmation & verified submission views
+    confirmation_state: SubmissionConfirmationStateSchema | None = None
+    verification_status: str | None = None
+    confirmation_reference: str | None = None
+    submitted_at: str | None = None
+    linked_application_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def populate_inspection_fields(self) -> AutofillSessionResponse:
@@ -471,6 +659,21 @@ class AutofillSessionResponse(BaseModel):
                     ApplicationQuestionSchema.model_validate(item)
                     for item in review_snap.get("questions", [])
                 ]
+
+        sub_snap = extract_submission_meta_snapshot(self.diagnostic_metadata)
+        if sub_snap:
+            self.verification_status = sub_snap.get("verification_status")
+            self.confirmation_reference = sub_snap.get("confirmation_reference")
+            self.submitted_at = sub_snap.get("submitted_at")
+            raw_app_id = sub_snap.get("application_id")
+            if raw_app_id:
+                try:
+                    self.linked_application_id = uuid.UUID(str(raw_app_id))
+                except ValueError:
+                    pass
+            conf_raw = sub_snap.get("confirmation")
+            if isinstance(conf_raw, dict) and self.confirmation_state is None:
+                self.confirmation_state = SubmissionConfirmationStateSchema.model_validate(conf_raw)
 
         return self
 

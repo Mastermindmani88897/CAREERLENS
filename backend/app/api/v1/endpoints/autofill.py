@@ -1,7 +1,8 @@
 """
-External Application Autofill API Endpoints for Phase 27 (Phases 27.2, 27.3, 27.4 & 27.5).
-Provides authenticated endpoints to prepare, inspect, execute form filling (without submission),
-collect missing screening answers & candidate review drafts, retrieve execution telemetry,
+External Application Autofill API Endpoints for Phase 27 (Phases 27.2 - 27.6).
+Provides authenticated endpoints to prepare, inspect, execute form filling,
+collect missing screening answers & candidate review drafts, validate readiness,
+confirm & execute user-confirmed external ATS submissions with verification,
 and cancel autofill sessions.
 """
 
@@ -24,13 +25,20 @@ from app.schemas.autofill import (
     AutofillPreviewResponse,
     AutofillSessionResponse,
     ConfirmAnswersRequest,
+    ConfirmSubmissionRequest,
+    ConfirmSubmissionResponse,
     DetectedFieldsResponse,
     ExecutionFieldResultsResponse,
     ExecutionSummaryResponse,
     FieldMappingsResponse,
+    FinalReviewResponse,
     MissingFieldsResponse,
     ReviewSummaryResponse,
     SaveAnswersRequest,
+    SubmissionReadinessResponse,
+    SubmissionResultResponse,
+    SubmissionVerificationResponse,
+    SubmitApplicationRequest,
     SuggestedAnswersResponse,
     UpdateSingleAnswerRequest,
 )
@@ -47,6 +55,8 @@ from app.services.autofill import (
     OpportunityUnavailableError,
     ProhibitedDestinationError,
     ResumeNotFoundError,
+    SubmissionConfirmationError,
+    SubmissionReadinessError,
     UnsupportedProviderError,
     build_application_questions_response,
     build_autofill_execution_response,
@@ -55,17 +65,23 @@ from app.services.autofill import (
     build_execution_field_results_response,
     build_execution_summary_response,
     build_field_mappings_response,
+    build_final_review_response,
     build_missing_fields_response,
     build_review_summary_response,
+    build_submission_result_response,
+    build_submission_verification_response,
     build_suggested_answers_response,
     cancel_autofill_session,
+    confirm_final_submission,
     confirm_session_answers,
+    evaluate_submission_readiness,
     execute_autofill_session,
     get_autofill_session_by_id,
     get_session_questions,
     inspect_autofill_session,
     prepare_autofill_session,
     save_session_answers,
+    submit_confirmed_application,
     update_single_session_answer,
 )
 
@@ -540,6 +556,184 @@ async def get_review_summary(
     try:
         session = await get_session_questions(db, session_id, current_user)
         return build_review_summary_response(session)
+    except AutofillSessionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=exc.message,
+        ) from exc
+
+
+@router.get(
+    "/{session_id}/readiness",
+    response_model=SubmissionReadinessResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Validate final application submission readiness checks",
+)
+async def get_submission_readiness(
+    session_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> SubmissionReadinessResponse:
+    try:
+        _, readiness = await evaluate_submission_readiness(db, session_id, current_user)
+        return readiness
+    except (
+        AutofillSessionNotFoundError,
+        CandidateProfileNotFoundError,
+        OpportunityUnavailableError,
+    ) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=exc.message,
+        ) from exc
+
+
+@router.get(
+    "/{session_id}/final-review",
+    response_model=FinalReviewResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve complete final review summary prior to external submission",
+)
+async def get_final_review(
+    session_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> FinalReviewResponse:
+    try:
+        return await build_final_review_response(db, session_id, current_user)
+    except (
+        AutofillSessionNotFoundError,
+        CandidateProfileNotFoundError,
+        OpportunityUnavailableError,
+    ) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=exc.message,
+        ) from exc
+
+
+@router.post(
+    "/{session_id}/confirm-submission",
+    response_model=ConfirmSubmissionResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Explicitly confirm final external application submission",
+)
+async def confirm_submission(
+    session_id: uuid.UUID,
+    payload: ConfirmSubmissionRequest,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ConfirmSubmissionResponse:
+    try:
+        return await confirm_final_submission(db, session_id, current_user, payload)
+    except AutofillDisabledError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=exc.message,
+        ) from exc
+    except (
+        AutofillSessionNotFoundError,
+        CandidateProfileNotFoundError,
+        OpportunityUnavailableError,
+    ) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=exc.message,
+        ) from exc
+    except AutofillStateError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=exc.message,
+        ) from exc
+    except (SubmissionConfirmationError, SubmissionReadinessError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.message,
+        ) from exc
+
+
+@router.post(
+    "/{session_id}/submit",
+    response_model=SubmissionResultResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Execute confirmed external ATS submission and verify confirmation evidence",
+)
+async def submit_application(
+    session_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    payload: Annotated[SubmitApplicationRequest | None, Body()] = None,
+) -> SubmissionResultResponse:
+    try:
+        session = await submit_confirmed_application(db, session_id, current_user, payload)
+        return build_submission_result_response(session)
+    except AutofillDisabledError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=exc.message,
+        ) from exc
+    except (
+        AutofillSessionNotFoundError,
+        CandidateProfileNotFoundError,
+        OpportunityUnavailableError,
+        ResumeNotFoundError,
+    ) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=exc.message,
+        ) from exc
+    except (InvalidURLError, ProhibitedDestinationError, UnsupportedProviderError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=exc.message,
+        ) from exc
+    except AutofillStateError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=exc.message,
+        ) from exc
+    except (SubmissionConfirmationError, SubmissionReadinessError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.message,
+        ) from exc
+
+
+@router.get(
+    "/{session_id}/submission",
+    response_model=SubmissionResultResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve external submission status and telemetry",
+)
+async def get_submission_status(
+    session_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> SubmissionResultResponse:
+    try:
+        session = await get_autofill_session_by_id(db, session_id, current_user)
+        return build_submission_result_response(session)
+    except AutofillSessionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=exc.message,
+        ) from exc
+
+
+@router.get(
+    "/{session_id}/verification",
+    response_model=SubmissionVerificationResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve external submission verification result and application tracking link",
+)
+async def get_submission_verification(
+    session_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> SubmissionVerificationResponse:
+    try:
+        session = await get_autofill_session_by_id(db, session_id, current_user)
+        return build_submission_verification_response(session)
     except AutofillSessionNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

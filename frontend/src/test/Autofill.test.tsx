@@ -10,7 +10,10 @@ import type {
   AutofillExecutionResponse,
   AutofillPreviewResponse,
   AutofillSessionResponse,
+  ConfirmSubmissionResponse,
+  FinalReviewResponse,
   ReviewSummaryResponse,
+  SubmissionResultResponse,
 } from '@/types/autofill'
 
 const mockSession: AutofillSessionResponse = {
@@ -662,5 +665,317 @@ describe('Phase 27.3 AutofillPreparationPanel & Service', () => {
     expect(await screen.findByTestId('review-error-alert')).toHaveTextContent(
       'Session expired during review.'
     )
+  })
+
+  it('blocks final submission confirmation when readiness fails, then completes confirmed submission with verified evidence', async () => {
+    const blockedReview: FinalReviewResponse = {
+      session_id: 'sess-273-001',
+      opportunity_id: 'opp-001',
+      company: 'Acme Engineering',
+      job_title: 'Senior Backend Engineer',
+      ats_provider: 'greenhouse',
+      application_url: 'https://boards.greenhouse.io/acme/jobs/12345',
+      status: 'fields_populated',
+      external_submission_warning:
+        'Continuing will submit your job application directly to external employer Acme Engineering.',
+      candidate_summary: {
+        full_name: 'Ada Lovelace',
+        email: 'ada@example.com',
+        phone: '+1-555-0100',
+        location: 'London',
+        education_count: 1,
+        experience_count: 2,
+        skills_count: 5,
+      },
+      resume_attachment: {
+        status: 'attached_verified',
+        resume_id: 'res-001',
+        filename: 'ada_resume.pdf',
+        file_type: 'pdf',
+      },
+      required_fields: [
+        {
+          field_key: 'work_auth',
+          label: 'Work Authorization',
+          field_type: 'radio',
+          populated: false,
+          confirmed: false,
+        },
+      ],
+      screening_answers: [],
+      readiness: {
+        session_id: 'sess-273-001',
+        status: 'fields_populated',
+        ready: false,
+        checks: [
+          {
+            check: 'required_questions_confirmed',
+            passed: false,
+            message: 'All required application answers must be marked confirmed before submission.',
+            severity: 'blocking',
+          },
+        ],
+        blocking_reasons: [
+          'All required application answers must be marked confirmed before submission.',
+        ],
+        warnings: [],
+      },
+      confirmation: { confirmed: false },
+      submission: null,
+    }
+
+    const readyUnconfirmedReview: FinalReviewResponse = {
+      ...blockedReview,
+      required_fields: [
+        {
+          field_key: 'work_auth',
+          label: 'Work Authorization',
+          field_type: 'radio',
+          populated: true,
+          confirmed: true,
+        },
+      ],
+      readiness: {
+        session_id: 'sess-273-001',
+        status: 'fields_populated',
+        ready: true,
+        checks: [
+          {
+            check: 'required_questions_confirmed',
+            passed: true,
+            message: 'All required screening answers have been confirmed.',
+            severity: 'blocking',
+          },
+        ],
+        blocking_reasons: [],
+        warnings: [],
+      },
+    }
+
+    const confirmedReview: FinalReviewResponse = {
+      ...readyUnconfirmedReview,
+      status: 'awaiting_confirmation',
+      confirmation: {
+        confirmed: true,
+        confirmation_id: 'conf-276-abc',
+        confirmed_at: '2026-12-16T12:00:00Z',
+        confirmed_by_user_id: 'user-001',
+        session_id: 'sess-273-001',
+      },
+    }
+
+    const verifiedResult: SubmissionResultResponse = {
+      session_id: 'sess-273-001',
+      opportunity_id: 'opp-001',
+      ats_provider: 'greenhouse',
+      target_url: 'https://boards.greenhouse.io/acme/jobs/12345',
+      status: 'submitted_verified',
+      verification_status: 'submitted_verified',
+      submitted_verified: true,
+      submitted_at: '2026-12-16T12:01:00Z',
+      confirmation_reference: 'GH-CONF-7788',
+      application_id: 'app-999',
+      evidence: ['Greenhouse redirected to confirmation URL.'],
+      errors: [],
+      retry_allowed: false,
+      message: 'External application submission verified via provider confirmation. Reference: GH-CONF-7788',
+    }
+
+    const verifiedFinalReview: FinalReviewResponse = {
+      ...confirmedReview,
+      status: 'submitted_verified',
+      submission: verifiedResult,
+    }
+
+    const confResponse: ConfirmSubmissionResponse = {
+      session_id: 'sess-273-001',
+      status: 'awaiting_confirmation',
+      confirmed: true,
+      confirmation_id: 'conf-276-abc',
+      confirmed_at: '2026-12-16T12:00:00Z',
+      confirmed_by_user_id: 'user-001',
+      expires_at: '2026-12-16T12:15:00Z',
+      notice: 'Final application submission has been explicitly confirmed.',
+    }
+
+    vi.spyOn(autofillService, 'prepareAutofillSession').mockResolvedValueOnce(
+      mockSession
+    )
+    vi.spyOn(autofillService, 'inspectAutofillSession').mockResolvedValueOnce(
+      mockPreview
+    )
+    vi.spyOn(autofillService, 'getFinalReview')
+      .mockResolvedValueOnce(blockedReview)
+      .mockResolvedValueOnce(readyUnconfirmedReview)
+      .mockResolvedValueOnce(confirmedReview)
+      .mockResolvedValueOnce(verifiedFinalReview)
+
+    const confirmSpy = vi
+      .spyOn(autofillService, 'confirmFinalSubmission')
+      .mockResolvedValueOnce(confResponse)
+    const submitSpy = vi
+      .spyOn(autofillService, 'submitConfirmedApplication')
+      .mockResolvedValueOnce(verifiedResult)
+
+    const user = userEvent.setup()
+    renderWithRouter(
+      <AutofillPreparationPanel
+        opportunityId="opp-001"
+        jobUrl="https://boards.greenhouse.io/acme/jobs/12345"
+        isAuthenticated={true}
+      />
+    )
+
+    await user.click(screen.getByTestId('prepare-autofill-btn'))
+    await user.click(await screen.findByTestId('inspect-autofill-btn'))
+    await user.click(await screen.findByTestId('tab-final-submit'))
+
+    expect(
+      await screen.findByTestId('autofill-final-submission-section')
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('submission-lifecycle-badge')).toHaveTextContent(
+      'Draft saved'
+    )
+    expect(screen.getByTestId('readiness-blocking-reasons')).toHaveTextContent(
+      'All required application answers must be marked confirmed'
+    )
+    expect(
+      screen.getByTestId('confirm-final-submission-btn')
+    ).toBeDisabled()
+
+    // Refresh into ready state
+    await user.click(screen.getByRole('button', { name: /Refresh/i }))
+    await waitFor(() => {
+      expect(screen.getByTestId('submission-lifecycle-badge')).toHaveTextContent(
+        'Ready for confirmation'
+      )
+    })
+
+    // Explicit acknowledgement checkboxes & server confirmation
+    await user.click(screen.getByTestId('ack-summary-checkbox'))
+    await user.click(screen.getByTestId('ack-external-checkbox'))
+    await user.click(screen.getByTestId('confirm-final-submission-btn'))
+
+    await waitFor(() => {
+      expect(confirmSpy).toHaveBeenCalledWith('sess-273-001', {
+        acknowledge_external_submission: true,
+        reviewed_summary_acknowledged: true,
+      })
+    })
+
+    const submitBtn = await screen.findByTestId('submit-external-application-btn')
+    await user.click(submitBtn)
+
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledWith('sess-273-001', {
+        confirmation_id: 'conf-276-abc',
+      })
+    })
+    expect(screen.getByTestId('submission-lifecycle-badge')).toHaveTextContent(
+      'Submission verified'
+    )
+    expect(screen.getByTestId('submission-confirmation-ref')).toHaveTextContent(
+      'GH-CONF-7788'
+    )
+    expect(screen.getByTestId('submission-tracked-link')).toBeInTheDocument()
+  })
+
+  it('never displays false success when submission outcome is unknown', async () => {
+    const confirmedReview: FinalReviewResponse = {
+      session_id: 'sess-273-001',
+      opportunity_id: 'opp-001',
+      company: 'Acme Engineering',
+      job_title: 'Senior Backend Engineer',
+      ats_provider: 'greenhouse',
+      application_url: 'https://boards.greenhouse.io/acme/jobs/12345',
+      status: 'awaiting_confirmation',
+      external_submission_warning: 'External warning.',
+      candidate_summary: {
+        full_name: 'Ada Lovelace',
+        email: 'ada@example.com',
+        education_count: 1,
+        experience_count: 2,
+        skills_count: 5,
+      },
+      resume_attachment: {
+        status: 'attached_verified',
+        filename: 'ada_resume.pdf',
+      },
+      required_fields: [],
+      screening_answers: [],
+      readiness: {
+        session_id: 'sess-273-001',
+        status: 'awaiting_confirmation',
+        ready: true,
+        checks: [],
+        blocking_reasons: [],
+        warnings: [],
+      },
+      confirmation: {
+        confirmed: true,
+        confirmation_id: 'conf-276-unk',
+        confirmed_at: '2026-12-16T12:00:00Z',
+        confirmed_by_user_id: 'user-001',
+      },
+      submission: null,
+    }
+
+    const unknownResult: SubmissionResultResponse = {
+      session_id: 'sess-273-001',
+      opportunity_id: 'opp-001',
+      ats_provider: 'greenhouse',
+      target_url: 'https://boards.greenhouse.io/acme/jobs/12345',
+      status: 'submission_uncertain',
+      verification_status: 'submission_unknown',
+      submitted_verified: false,
+      evidence: [],
+      errors: ['Post-submit timeout'],
+      retry_allowed: false,
+      message:
+        'A timeout or browser error occurred after clicking Submit. Outcome is unknown; automatic duplicate submission is blocked.',
+    }
+
+    vi.spyOn(autofillService, 'prepareAutofillSession').mockResolvedValueOnce(
+      mockSession
+    )
+    vi.spyOn(autofillService, 'inspectAutofillSession').mockResolvedValueOnce(
+      mockPreview
+    )
+    vi.spyOn(autofillService, 'getFinalReview')
+      .mockResolvedValueOnce(confirmedReview)
+      .mockResolvedValueOnce({
+        ...confirmedReview,
+        status: 'submission_uncertain',
+        submission: unknownResult,
+      })
+    vi.spyOn(autofillService, 'submitConfirmedApplication').mockResolvedValueOnce(
+      unknownResult
+    )
+
+    const user = userEvent.setup()
+    renderWithRouter(
+      <AutofillPreparationPanel
+        opportunityId="opp-001"
+        jobUrl="https://boards.greenhouse.io/acme/jobs/12345"
+        isAuthenticated={true}
+      />
+    )
+
+    await user.click(screen.getByTestId('prepare-autofill-btn'))
+    await user.click(await screen.findByTestId('inspect-autofill-btn'))
+    await user.click(await screen.findByTestId('tab-final-submit'))
+
+    await user.click(await screen.findByTestId('submit-external-application-btn'))
+
+    expect(
+      await screen.findByTestId('submission-verification-result')
+    ).toHaveTextContent('submission_unknown')
+    expect(screen.getByTestId('submission-lifecycle-badge')).toHaveTextContent(
+      'Submission outcome unknown'
+    )
+    expect(screen.queryByTestId('submission-tracked-link')).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId('submit-external-application-btn')
+    ).not.toBeInTheDocument()
   })
 })
