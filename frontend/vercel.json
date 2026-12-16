@@ -1,0 +1,21 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://careerlens-backend-mxpy.onrender.com/api/:path*"
+    },
+    {
+      "source": "/health/:path*",
+      "destination": "https://careerlens-backend-mxpy.onrender.com/health/:path*"
+    },
+    {
+      "source": "/health",
+      "destination": "https://careerlens-backend-mxpy.onrender.com/health"
+    },
+    {
+      "source": "/((?!api/|health$|health/).*)",
+      "destination": "/index.html"
+    }
+  ]
+}
