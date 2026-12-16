@@ -4,6 +4,7 @@ Phase 29 End-to-End Discovery, Memory-Safe Embeddings, and Skill-Gap Tests.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import uuid
@@ -26,7 +27,13 @@ from app.models.enums import (
 )
 from app.models.opportunity import Opportunity
 from app.schemas.opportunity import RawOpportunityRow
-from app.services.connectors.base import ConnectorRunSummary, ConnectorStatus
+from app.services.connectors.base import (
+    BaseOpportunityConnector,
+    ConnectorBatchResult,
+    ConnectorRunSummary,
+    ConnectorStatus,
+)
+from app.services.connectors.orchestrator import ConnectorOrchestrator
 from app.services.connectors.techsnap_hackathons import (
     TechsnapHackathonsConnector,
     _parse_record,
@@ -293,3 +300,95 @@ async def test_route_no_trailing_slash_parity_and_sync_endpoint(
         body = sync_resp.json()
         assert body["created"] == 5
         assert body["synced_sources"] == ["remotive"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_connector_releases_checkpoint_claim(db_session: AsyncSession):
+    """When asyncio.wait_for cancels a connector run, DB lock must be released cleanly."""
+    source_name = f"cancel_test_{uuid.uuid4().hex[:8]}"
+
+    class SlowFakeConnector(BaseOpportunityConnector):
+        def __init__(self, should_hang: bool):
+            self.source_name = source_name
+            self._should_hang = should_hang
+
+        def is_configured(self) -> bool:
+            return True
+
+        async def fetch_batch(self, cursor=None) -> ConnectorBatchResult:
+            if self._should_hang:
+                await asyncio.sleep(5)
+            return ConnectorBatchResult(records=[], next_cursor=None, raw_count=0)
+
+    orchestrator = ConnectorOrchestrator(db_session)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(
+            orchestrator.run_connector_with_checkpoint(SlowFakeConnector(should_hang=True)),
+            timeout=0.05,
+        )
+
+    # Immediately retrying must succeed instead of skipping as "already running"
+    retry_summary = await orchestrator.run_connector_with_checkpoint(
+        SlowFakeConnector(should_hang=False)
+    )
+    assert retry_summary.status == ConnectorStatus.SUCCESS
+    assert retry_summary.error_message is None
+
+
+def test_lightweight_hashing_stopword_filtering_separates_generic_prose():
+    """Stopwords and template labels must not give unrelated prose higher similarity."""
+    provider = LightweightHashingEmbeddingProvider()
+
+    profile_vec = provider.embed_text(
+        "Headline: Python Backend Engineer\n"
+        "Summary: Experienced in APIs and distributed services.\n"
+        "Skills: Python FastAPI PostgreSQL Docker"
+    )
+    python_job_vec = provider.embed_text(
+        "Role: Backend Engineer\n"
+        "Company: CloudScale\n"
+        "Summary: Build scalable Python FastAPI microservices backed by PostgreSQL.\n"
+        "Skills: Python FastAPI PostgreSQL"
+    )
+    translator_job_vec = provider.embed_text(
+        "Role: Financial Translator\n"
+        "Company: GlobalDocs\n"
+        "Summary: We are looking for someone who will translate documents in our team "
+        "and work with clients across the world.\n"
+        "Skills: Translation"
+    )
+
+    def _cos(a: list[float], b: list[float]) -> float:
+        return sum(x * y for x, y in zip(a, b, strict=False))
+
+    assert _cos(profile_vec, python_job_vec) > _cos(profile_vec, translator_job_vec) + 0.15
+
+
+@pytest.mark.asyncio
+async def test_ingestion_augments_generic_category_tags_with_canonical_skills(
+    db_session: AsyncSession,
+):
+    """Generic non-catalog tags like 'Data & AI' should be augmented from description text."""
+    sid = f"cat_tag_{uuid.uuid4().hex[:8]}"
+    row = RawOpportunityRow(
+        title="Backend AI Engineer",
+        company="MLOps Inc",
+        description="Build backend services using Python and FastAPI with PostgreSQL.",
+        opportunity_type="job",
+        work_mode="remote",
+        employment_type="fulltime",
+        source="arbeitnow",
+        source_id=sid,
+        required_skills=["Data & AI"],
+    )
+    result = await ingest_raw_records(db_session, [row])
+    assert result.created == 1
+
+    opp = (
+        await db_session.execute(select(Opportunity).where(Opportunity.source_id == sid))
+    ).scalar_one()
+    req_skills = set(opp.required_skills or [])
+    assert "Data & AI" in req_skills
+    assert "Python" in req_skills
+    assert "FastAPI" in req_skills

@@ -34,6 +34,7 @@ from app.services.opportunity_skill_normalizer import (
     extract_skills_from_text,
     normalize_opportunity_skills,
 )
+from app.services.resume_parser.extractors_info.skills import SKILL_CATALOG
 
 logger = get_logger("opportunity_ingest")
 
@@ -265,15 +266,16 @@ async def ingest_raw_records(
                 errors.append({"row": row_num, "error": f"Invalid URL scheme: '{raw_url}'."})
                 continue
 
-            # Skills normalization (fallback to deterministic text extraction when untagged)
+            # Skills normalization: supplement generic board tags with canonical catalog skills
             req_skills_list, pref_skills_list, skill_tuples = normalize_opportunity_skills(
                 raw.required_skills, raw.preferred_skills
             )
-            if not req_skills_list:
+            has_canonical_skill = any(sk.lower() in SKILL_CATALOG for sk in req_skills_list)
+            if not has_canonical_skill:
                 extracted_req = extract_skills_from_text(f"{clean_title}\n{clean_desc}")
                 if extracted_req:
                     req_skills_list, pref_skills_list, skill_tuples = normalize_opportunity_skills(
-                        extracted_req, pref_skills_list
+                        [*req_skills_list, *extracted_req], pref_skills_list
                     )
 
             # Active status

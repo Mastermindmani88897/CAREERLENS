@@ -16,11 +16,72 @@ from app.services.embeddings.base import BaseEmbeddingProvider
 
 _WORD_RE = re.compile(r"[a-z0-9][a-z0-9+#._-]*")
 
+# Common English words and CareerLens structured prompt prefixes excluded from hashing
+# so technical skills, roles, and domain terms dominate cosine similarity.
+_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "has",
+        "have",
+        "in",
+        "is",
+        "it",
+        "its",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "was",
+        "will",
+        "with",
+        "you",
+        "your",
+        "our",
+        "we",
+        "role",
+        "company",
+        "type",
+        "employment",
+        "work",
+        "mode",
+        "location",
+        "experience",
+        "education",
+        "required",
+        "preferred",
+        "skills",
+        "description",
+        "headline",
+        "summary",
+        "projects",
+        "certifications",
+        "years",
+        "job",
+        "fulltime",
+        "remote",
+        "hybrid",
+        "onsite",
+        "any",
+    }
+)
+
 
 def _iter_features(text: str) -> list[tuple[str, float]]:
-    """Extract weighted lexical features from normalized text."""
+    """Extract weighted domain lexical features from normalized text."""
     lowered = text.lower()
-    words = _WORD_RE.findall(lowered)
+    words = [w for w in _WORD_RE.findall(lowered) if len(w) > 1 and w not in _STOPWORDS]
     features: list[tuple[str, float]] = []
 
     for idx, token in enumerate(words):
@@ -31,7 +92,7 @@ def _iter_features(text: str) -> list[tuple[str, float]]:
         if len(token) >= 4:
             padded = f"<{token}>"
             for i in range(len(padded) - 2):
-                features.append((f"c:{padded[i : i + 3]}", 0.35))
+                features.append((f"c:{padded[i : i + 3]}", 0.3))
 
     return features
 

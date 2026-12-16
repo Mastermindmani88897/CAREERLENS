@@ -172,6 +172,26 @@ class ConnectorOrchestrator:
         summary: ConnectorRunSummary
         try:
             summary = await self.run_connector(connector)
+        except asyncio.CancelledError:
+            logger.warning(
+                "[orchestrator] Connector '%s' cancelled during execution; releasing claim.",
+                connector.source_name,
+            )
+            try:
+                await self._db.rollback()
+            except Exception:
+                pass
+            cancel_summary = ConnectorRunSummary(
+                source=connector.source_name,
+                status=ConnectorStatus.FAILED,
+                error_message="Connector execution cancelled or timed out.",
+                duration_seconds=round(time.monotonic() - start, 2),
+            )
+            try:
+                await release_connector_claim(self._db, cancel_summary)
+            except Exception:
+                pass
+            raise
         except Exception as exc:
             logger.error(
                 "[orchestrator] Unexpected exception during '%s': %s",
@@ -249,7 +269,7 @@ async def sync_configured_connectors(
     *,
     force: bool = False,
     only_if_empty: bool = False,
-    per_connector_timeout: float = 15.0,
+    per_connector_timeout: float = 30.0,
 ) -> list[ConnectorRunSummary]:
     """
     Synchronize configured connectors safely using database checkpoint locks.
