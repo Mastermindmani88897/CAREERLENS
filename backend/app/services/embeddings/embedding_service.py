@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -38,32 +39,36 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Global singleton provider instance
+# Global singleton provider instance with thread-safe lazy initialization
 _provider_instance: BaseEmbeddingProvider | None = None
+_provider_lock = threading.Lock()
 
 
 def get_embedding_provider() -> BaseEmbeddingProvider:
     """Retrieve or initialize the active embedding provider based on configuration."""
     global _provider_instance
     if _provider_instance is None:
-        if settings.EMBEDDING_PROVIDER == "local":
-            _provider_instance = LocalSentenceTransformersProvider(
-                model_name=settings.EMBEDDING_MODEL,
-                dimension=settings.EMBEDDING_DIMENSION,
-            )
-        else:
-            # Fallback to local provider if unspecified
-            _provider_instance = LocalSentenceTransformersProvider(
-                model_name=settings.EMBEDDING_MODEL,
-                dimension=settings.EMBEDDING_DIMENSION,
-            )
+        with _provider_lock:
+            if _provider_instance is None:
+                if settings.EMBEDDING_PROVIDER == "local":
+                    _provider_instance = LocalSentenceTransformersProvider(
+                        model_name=settings.EMBEDDING_MODEL,
+                        dimension=settings.EMBEDDING_DIMENSION,
+                    )
+                else:
+                    # Fallback to local provider if unspecified
+                    _provider_instance = LocalSentenceTransformersProvider(
+                        model_name=settings.EMBEDDING_MODEL,
+                        dimension=settings.EMBEDDING_DIMENSION,
+                    )
     return _provider_instance
 
 
 def set_embedding_provider(provider: BaseEmbeddingProvider | None) -> None:
     """Explicitly inject embedding provider (used for test isolation)."""
     global _provider_instance
-    _provider_instance = provider
+    with _provider_lock:
+        _provider_instance = provider
 
 
 async def embed_text_async(text: str) -> list[float]:

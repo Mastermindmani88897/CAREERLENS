@@ -3,17 +3,22 @@ Local SentenceTransformers embedding provider for Phase 16.
 Implements BaseEmbeddingProvider using sentence-transformers/all-MiniLM-L6-v2 on CPU.
 """
 
+from __future__ import annotations
+
 import os
 import threading
-from typing import Any
-
-from sentence_transformers import SentenceTransformer
+from typing import TYPE_CHECKING, Any
 
 from app.core.config import settings
 from app.services.embeddings.base import BaseEmbeddingProvider
 
-# Suppress Hugging Face symlink warning on Windows platforms
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
+
+# Suppress Hugging Face symlink warning on Windows and disable tokenizer threadpools
+# to avoid unnecessary background thread and memory overhead on constrained hosts.
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 
 class LocalSentenceTransformersProvider(BaseEmbeddingProvider):
@@ -58,6 +63,10 @@ class LocalSentenceTransformersProvider(BaseEmbeddingProvider):
         if LocalSentenceTransformersProvider._model is None:
             with LocalSentenceTransformersProvider._lock:
                 if LocalSentenceTransformersProvider._model is None:
+                    # Import lazily on first inference so API startup avoids loading
+                    # torch/transformers (~340 MB+ RSS) until embeddings are requested.
+                    from sentence_transformers import SentenceTransformer
+
                     LocalSentenceTransformersProvider._model = SentenceTransformer(
                         self._model_name,
                         device="cpu",

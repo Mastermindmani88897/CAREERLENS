@@ -180,8 +180,8 @@ class AsyncCacheManager:
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
-# Global shared cache manager singleton
-cache = AsyncCacheManager(maxsize=5000, default_ttl=120.0)
+# Global shared cache manager singleton (bounded for low-memory deployments)
+cache = AsyncCacheManager(maxsize=500, default_ttl=120.0)
 
 
 # ---------------------------------------------------------------------------
