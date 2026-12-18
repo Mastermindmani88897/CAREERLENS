@@ -20,3 +20,20 @@ def test_backend_dockerfile_healthcheck_and_port_consistency() -> None:
     assert "${PORT:-8000}" in content
     assert 'curl -f "http://localhost:${PORT:-8000}/health"' in content
     assert "--port ${PORT:-8000}" in content
+
+
+def test_backend_dockerfile_chromium_opt_in_and_venv_path() -> None:
+    """Verify Playwright browser deps are opt-in and venv PATH precedes runtime commands."""
+    content = DOCKERFILE_PATH.read_text(encoding="utf-8")
+
+    assert "ARG INSTALL_PLAYWRIGHT_BROWSER=false" in content
+    assert 'if [ "${INSTALL_PLAYWRIGHT_BROWSER}" = "true" ]' in content
+
+    runner_section = content.split("AS runner", 1)[1]
+    assert runner_section.index('ENV PATH="/opt/venv/bin:$PATH"') < runner_section.index(
+        "install-deps chromium"
+    )
+    assert "COPY --from=builder /opt/venv /opt/venv" in runner_section
+    assert runner_section.index("COPY --from=builder /opt/venv /opt/venv") < runner_section.index(
+        "apt-get update"
+    )

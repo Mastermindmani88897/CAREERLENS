@@ -26,25 +26,30 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
-# Pre-cache local sentence-transformers embedding model & Playwright Chromium browser
+# Pre-cache local sentence-transformers embedding model; Chromium is opt-in (autofill disabled by default)
+ARG INSTALL_PLAYWRIGHT_BROWSER=false
 ENV HF_HOME=/opt/cache/huggingface \
     PLAYWRIGHT_BROWSERS_PATH=/opt/cache/ms-playwright
-RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')" && \
-    playwright install chromium
+RUN mkdir -p "${PLAYWRIGHT_BROWSERS_PATH}" && \
+    python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')" && \
+    if [ "${INSTALL_PLAYWRIGHT_BROWSER}" = "true" ]; then python -m playwright install chromium; fi
 
 # -----------------------------------------------------------------------------
 # Stage 2: Minimal Production Runtime
 # -----------------------------------------------------------------------------
 FROM python:3.12-slim-bookworm AS runner
 
-# Copy virtual environment first so playwright CLI installs OS Chromium libs in Stage 2
-COPY --from=builder /opt/venv /opt/venv
+ARG INSTALL_PLAYWRIGHT_BROWSER=false
 
-# Install minimal runtime dependencies (curl for probes + Chromium shared libraries)
+# Copy virtual environment and expose it on PATH before running runtime setup
+COPY --from=builder /opt/venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+# Install minimal runtime dependencies (curl for probes + libpq5 for PostgreSQL; Chromium deps opt-in only)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     libpq5 \
-    && /opt/venv/bin/playwright install-deps chromium \
+    && if [ "${INSTALL_PLAYWRIGHT_BROWSER}" = "true" ]; then python -m playwright install-deps chromium; fi \
     && rm -rf /var/lib/apt/lists/*
 
 # Security: Create non-root unprivileged service account
