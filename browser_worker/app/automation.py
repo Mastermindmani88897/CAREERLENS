@@ -562,7 +562,31 @@ class WorkerSessionManager:
                 failed_count = 0
 
                 for item in req.fields:
-                    if item.field_type == "file":
+                    ftype = (item.field_type or "text").strip().lower()
+                    if ftype == "file":
+                        continue
+                    if ftype in (
+                        "password",
+                        "hidden",
+                        "submit",
+                        "button",
+                        "reset",
+                        "image",
+                        "range",
+                        "color",
+                        "unsupported",
+                    ):
+                        skipped_count += 1
+                        results.append(
+                            WorkerFieldOutcome(
+                                field_key=item.field_key,
+                                label=item.label,
+                                field_type=ftype,
+                                mapping_source=item.candidate_source,
+                                status="skipped_unsupported",
+                                reason=f"Unsupported or sensitive field type '{ftype}'.",
+                            )
+                        )
                         continue
                     if item.value is None or (
                         isinstance(item.value, str) and not item.value.strip()
@@ -606,6 +630,19 @@ class WorkerSessionManager:
                                     mapping_source=item.candidate_source,
                                     status="skipped_unsupported",
                                     reason="Field is disabled.",
+                                )
+                            )
+                            continue
+                        if (await loc.get_attribute("readonly")) is not None:
+                            skipped_count += 1
+                            results.append(
+                                WorkerFieldOutcome(
+                                    field_key=item.field_key,
+                                    label=item.label,
+                                    field_type=item.field_type,
+                                    mapping_source=item.candidate_source,
+                                    status="skipped_unsupported",
+                                    reason="Field is read-only.",
                                 )
                             )
                             continue
