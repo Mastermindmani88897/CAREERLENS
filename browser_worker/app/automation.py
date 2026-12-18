@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin
 
 from .config import worker_settings
 from .schemas import (
@@ -25,7 +25,7 @@ from .schemas import (
     WorkerVerifyPortalRequest,
     WorkerVerifyPortalResponse,
 )
-from .security import WorkerURLError, is_prohibited_ip, validate_portal_url
+from .security import WorkerURLError, validate_portal_url
 
 logger = logging.getLogger("careerlens.browser_worker")
 
@@ -198,6 +198,7 @@ class ActiveBrowserSession:
     context: Any
     page: Any
     expires_at: datetime
+    dns_pin: dict[str, tuple[str, ...]] = field(default_factory=dict)
     temp_dirs: list[Path] = field(default_factory=list)
 
     async def close(self) -> None:
@@ -276,6 +277,17 @@ class WorkerSessionManager:
             self._active = None
             return True
 
+    async def _validate_open_page_url(self, sess: ActiveBrowserSession) -> None:
+        current = str(sess.page.url or "").strip()
+        if not current or current == "about:blank":
+            return
+        validate_portal_url(
+            current,
+            resolve_dns=True,
+            session_dns_pin=sess.dns_pin,
+            is_navigation=True,
+        )
+
     async def _ensure_open_session(
         self,
         *,
@@ -285,7 +297,13 @@ class WorkerSessionManager:
         headless: bool | None,
         navigate_if_needed: bool = True,
     ) -> ActiveBrowserSession:
-        canonical = validate_portal_url(target_url)
+        dns_pin: dict[str, tuple[str, ...]] = {}
+        canonical = validate_portal_url(
+            target_url,
+            resolve_dns=True,
+            session_dns_pin=dns_pin,
+            is_navigation=True,
+        )
 
         if self._active is not None:
             if datetime.now(UTC) > self._active.expires_at:
@@ -300,6 +318,7 @@ class WorkerSessionManager:
                         wait_until="domcontentloaded",
                         timeout=worker_settings.WORKER_NAVIGATION_TIMEOUT_MS,
                     )
+                await self._validate_open_page_url(self._active)
                 return self._active
 
         from playwright.async_api import async_playwright
@@ -308,6 +327,8 @@ class WorkerSessionManager:
         pw = await async_playwright().start()
         browser = None
         context = None
+        nav_block_reason: list[str] = []
+        redirect_hops = [0]
         try:
             browser = await pw.chromium.launch(
                 headless=use_headless,
@@ -322,27 +343,93 @@ class WorkerSessionManager:
                     return
                 req_url = req.url.strip()
                 lower = req_url.lower()
-                if lower in ("about:blank",) or lower.startswith(("data:", "blob:")):
+                if lower == "about:blank" or lower.startswith(("data:", "blob:")):
                     await route.continue_()
                     return
-                parsed = urlparse(req_url)
-                host = (parsed.hostname or "").lower()
-                if not (
-                    worker_settings.WORKER_ALLOW_LOCAL_TEST_URLS
-                    and host in ("127.0.0.1", "localhost")
-                ):
-                    if parsed.scheme.lower() != "https" or is_prohibited_ip(host):
+                is_nav = bool(req.is_navigation_request())
+                try:
+                    await asyncio.to_thread(
+                        validate_portal_url,
+                        req_url,
+                        resolve_dns=True,
+                        session_dns_pin=dns_pin,
+                        is_navigation=is_nav,
+                    )
+                except WorkerURLError as exc:
+                    logger.warning(
+                        "[worker.ssrf] Blocked %s request to disallowed target: %s",
+                        "navigation" if is_nav else "subresource",
+                        exc,
+                    )
+                    if is_nav and not nav_block_reason:
+                        nav_block_reason.append(str(exc))
+                    await route.abort("blockedbyclient")
+                    return
+
+                # Fetch without auto-following redirects so 30x Location targets are SSRF-validated
+                # BEFORE Chromium initiates any connection to the redirect destination.
+                try:
+                    resp = await route.fetch(max_redirects=0)
+                except Exception as exc:
+                    logger.debug("[worker.ssrf] Route fetch aborted (%s)", type(exc).__name__)
+                    await route.abort("failed")
+                    return
+
+                if resp.status in (301, 302, 303, 307, 308):
+                    redirect_hops[0] += 1
+                    if redirect_hops[0] > 10:
+                        msg = "Excessive portal HTTP redirects aborted."
+                        if is_nav and not nav_block_reason:
+                            nav_block_reason.append(msg)
                         await route.abort("blockedbyclient")
                         return
-                await route.continue_()
+                    loc_header = resp.headers.get("location") or resp.headers.get("Location")
+                    if loc_header:
+                        next_url = urljoin(req_url, loc_header.strip())
+                        try:
+                            await asyncio.to_thread(
+                                validate_portal_url,
+                                next_url,
+                                resolve_dns=True,
+                                session_dns_pin=dns_pin,
+                                is_navigation=is_nav,
+                            )
+                        except WorkerURLError as exc:
+                            logger.warning(
+                                "[worker.ssrf] Blocked %s HTTP %s redirect: %s",
+                                "navigation" if is_nav else "subresource",
+                                resp.status,
+                                exc,
+                            )
+                            if is_nav and not nav_block_reason:
+                                nav_block_reason.append(f"Blocked unsafe redirect: {exc}")
+                            await route.abort("blockedbyclient")
+                            return
+
+                await route.fulfill(response=resp)
 
             await context.route("**/*", _route_guard)
             page = await context.new_page()
             page.set_default_timeout(worker_settings.WORKER_NAVIGATION_TIMEOUT_MS)
-            await page.goto(
-                canonical,
-                wait_until="domcontentloaded",
-                timeout=worker_settings.WORKER_NAVIGATION_TIMEOUT_MS,
+            try:
+                await page.goto(
+                    canonical,
+                    wait_until="domcontentloaded",
+                    timeout=worker_settings.WORKER_NAVIGATION_TIMEOUT_MS,
+                )
+            except Exception as exc:
+                if nav_block_reason:
+                    raise WorkerURLError(nav_block_reason[0]) from exc
+                raise WorkerURLError(
+                    f"Navigation blocked or failed ({type(exc).__name__})."
+                ) from exc
+            if nav_block_reason:
+                raise WorkerURLError(nav_block_reason[0])
+            validate_portal_url(
+                str(page.url or canonical),
+                resolve_dns=True,
+                session_dns_pin=dns_pin,
+                is_navigation=True,
             )
             sess = ActiveBrowserSession(
                 session_id=session_id,
@@ -354,6 +441,7 @@ class WorkerSessionManager:
                 page=page,
                 expires_at=datetime.now(UTC)
                 + timedelta(minutes=max(5, worker_settings.WORKER_SESSION_TTL_MINUTES)),
+                dns_pin=dns_pin,
             )
             self._active = sess
             return sess
@@ -523,6 +611,7 @@ class WorkerSessionManager:
                             continue
 
                         val_str = str(item.value)
+                        field_verified = False
                         if item.field_type == "select":
                             try:
                                 await loc.select_option(label=val_str)
@@ -530,6 +619,7 @@ class WorkerSessionManager:
                                 await loc.select_option(value=val_str)
                             verified_count += 1
                             filled_count += 1
+                            field_verified = True
                         elif item.field_type == "checkbox":
                             checked = val_str.lower() in ("true", "1", "yes", "on")
                             if checked:
@@ -538,9 +628,12 @@ class WorkerSessionManager:
                                 await loc.uncheck()
                             verified_count += 1
                             filled_count += 1
+                            field_verified = True
                         elif item.field_type == "radio":
+                            safe_name = item.field_key.replace("\\", "\\\\").replace("'", "\\'")
+                            safe_val = val_str.replace("\\", "\\\\").replace("'", "\\'")
                             radio_loc = page.locator(
-                                f"input[type='radio'][name='{item.field_key}'][value='{val_str}']"
+                                f"input[type='radio'][name='{safe_name}'][value='{safe_val}']"
                             ).first
                             if await radio_loc.count() > 0:
                                 await radio_loc.check()
@@ -548,6 +641,7 @@ class WorkerSessionManager:
                                 await loc.check()
                             verified_count += 1
                             filled_count += 1
+                            field_verified = True
                         else:
                             if not item.overwrite_existing:
                                 existing = (await loc.input_value() or "").strip()
@@ -569,6 +663,7 @@ class WorkerSessionManager:
                             filled_count += 1
                             if actual == val_str.strip():
                                 verified_count += 1
+                                field_verified = True
 
                         results.append(
                             WorkerFieldOutcome(
@@ -576,8 +671,8 @@ class WorkerSessionManager:
                                 label=item.label,
                                 field_type=item.field_type,
                                 mapping_source=item.candidate_source,
-                                status="verified" if verified_count else "filled",
-                                verified=True,
+                                status="verified" if field_verified else "filled",
+                                verified=field_verified,
                             )
                         )
                     except Exception as exc:
@@ -719,6 +814,12 @@ class WorkerSessionManager:
 
                 title = await page.title()
                 current_url = str(page.url or "")
+                validate_portal_url(
+                    current_url,
+                    resolve_dns=True,
+                    session_dns_pin=sess.dns_pin,
+                    is_navigation=True,
+                )
                 blocked, reason = await self._detect_barrier(page)
                 if blocked:
                     return WorkerVerifyPortalResponse(
@@ -795,6 +896,8 @@ class WorkerSessionManager:
                         "Ensure you clicked the employer Submit button, then verify again."
                     ),
                 )
+            except WorkerURLError:
+                raise
             except Exception as exc:
                 return WorkerVerifyPortalResponse(
                     session_id=req.session_id,

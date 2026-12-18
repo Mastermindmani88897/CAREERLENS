@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_WEAK_SECRET_MARKERS = (
+    "changeme",
+    "change-me",
+    "placeholder",
+    "replace-with",
+    "secret",
+    "password",
+    "default",
+)
 
 
 class WorkerSettings(BaseSettings):
@@ -40,6 +51,21 @@ class WorkerSettings(BaseSettings):
     @property
     def effective_secret(self) -> str:
         return (self.WORKER_SHARED_SECRET or self.AUTOFILL_WORKER_SECRET or "").strip()
+
+    @model_validator(mode="after")
+    def validate_worker_security(self) -> WorkerSettings:
+        """Reject missing/weak secrets and local test flags in production."""
+        if self.ENVIRONMENT.strip().lower() in ("production", "prod"):
+            secret = self.effective_secret
+            lowered = secret.lower()
+            if not secret or len(secret) < 16 or any(m == lowered for m in _WEAK_SECRET_MARKERS):
+                raise ValueError(
+                    "WORKER_SHARED_SECRET (or AUTOFILL_WORKER_SECRET) must be a strong secret "
+                    "of at least 16 characters in production."
+                )
+            if self.WORKER_ALLOW_LOCAL_TEST_URLS:
+                raise ValueError("WORKER_ALLOW_LOCAL_TEST_URLS must be False in production.")
+        return self
 
 
 worker_settings = WorkerSettings()

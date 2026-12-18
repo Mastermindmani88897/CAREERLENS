@@ -135,6 +135,35 @@ class Settings(BaseSettings):
                 )
             if "*" in self.CORS_ORIGINS:
                 raise ValueError("Wildcard CORS origin is forbidden in production.")
+            worker_url = (self.AUTOFILL_WORKER_URL or "").strip()
+            if worker_url:
+                from urllib.parse import urlparse
+
+                parsed_worker = urlparse(worker_url)
+                if parsed_worker.scheme.lower() != "https" or not parsed_worker.netloc:
+                    raise ValueError(
+                        "AUTOFILL_WORKER_URL must use HTTPS in production environment."
+                    )
+                if parsed_worker.username or parsed_worker.password:
+                    raise ValueError("AUTOFILL_WORKER_URL must not contain embedded credentials.")
+                worker_secret = (self.AUTOFILL_WORKER_SECRET or "").strip()
+                weak_secrets = {
+                    "changeme",
+                    "change-me",
+                    "secret",
+                    "placeholder",
+                    "test-secret",
+                    "password",
+                }
+                if (
+                    not worker_secret
+                    or len(worker_secret) < 16
+                    or worker_secret.lower() in weak_secrets
+                ):
+                    raise ValueError(
+                        "AUTOFILL_WORKER_SECRET must be a strong secret of at least 16 "
+                        "characters when AUTOFILL_WORKER_URL is configured in production."
+                    )
         return self
 
     @property

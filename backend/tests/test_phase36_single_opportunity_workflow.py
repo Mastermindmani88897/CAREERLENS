@@ -27,7 +27,7 @@ import uuid
 from datetime import date
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -187,7 +187,12 @@ _DIRECT_CAREER_HTML = """<!doctype html>
 
 class _MockATSPortalHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        if self.path.startswith("/greenhouse/confirmation"):
+        if self.path.startswith("/redirect-to-metadata"):
+            self.send_response(302)
+            self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+            self.end_headers()
+            return
+        elif self.path.startswith("/greenhouse/confirmation"):
             body = _GREENHOUSE_CONFIRM_HTML.encode("utf-8")
         elif self.path.startswith("/lever"):
             body = _LEVER_HTML.encode("utf-8")
@@ -339,7 +344,7 @@ async def test_phase36_real_chromium_single_opportunity_workflow(
 
         with (
             patch.object(settings, "RESUME_UPLOAD_DIR", str(tmp_path)),
-            patch.object(settings, "AUTOFILL_WORKER_URL", "http://worker.local"),
+            patch.object(settings, "AUTOFILL_WORKER_URL", "https://worker.local"),
             patch.object(settings, "AUTOFILL_WORKER_SECRET", worker_secret),
             patch.object(worker_settings, "WORKER_SHARED_SECRET", worker_secret),
             patch.object(worker_settings, "WORKER_HEADLESS", True),
@@ -618,3 +623,371 @@ async def test_phase36_worker_auth_failure_ssrf_and_cross_user_isolation(
             .all()
         )
         assert len(apps) == 1 and apps[0].status == ApplicationStatus.SAVED
+
+
+@pytest.mark.asyncio
+async def test_phase36_browser_worker_dns_ssrf_redirects_and_rebinding(
+    tmp_path: Path,
+) -> None:
+    """
+    Verify Phase 36 security audit fixes on browser_worker:
+    - Prohibited IPs (loopback, private, link-local, CGNAT, multicast, reserved, IPv4-mapped IPv6).
+    - Valid public employer domains resolve via DNS and pass both validate_portal_url and
+      Chromium _route_guard (no false domain->is_prohibited_ip bug).
+    - DNS resolving to prohibited IPs & DNS lookup failures fail closed.
+    - DNS rebinding (mid-session IP swap) fails closed.
+    - HTTP 302 redirect to prohibited metadata IP in real Chromium aborts safely with HTTP 400.
+    - Local mock URLs allowed strictly when WORKER_ALLOW_LOCAL_TEST_URLS=True for loopback only.
+    - Unconfigured worker secret fails closed with HTTP 503 (never open without auth).
+    """
+    import socket
+
+    if str(_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_REPO_ROOT))
+    from browser_worker.app.automation import WorkerSessionManager
+    from browser_worker.app.config import WorkerSettings, worker_settings
+    from browser_worker.app.main import app as worker_app
+    from browser_worker.app.security import WorkerURLError, is_prohibited_ip, validate_portal_url
+
+    # 1. Exhaustive IP range checks
+    for bad_ip in (
+        "127.0.0.1",
+        "10.0.0.5",
+        "172.16.0.1",
+        "192.168.1.10",
+        "169.254.169.254",
+        "100.64.0.1",
+        "224.0.0.1",
+        "0.0.0.0",
+        "::1",
+        "fc00::1",
+        "fe80::1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+        "not-an-ip",
+    ):
+        assert is_prohibited_ip(bad_ip) is True, f"Expected prohibited IP: {bad_ip}"
+
+    assert is_prohibited_ip("93.184.216.34") is False
+    assert is_prohibited_ip("151.101.1.69") is False
+
+    # 2. Valid public employer domains via DNS resolution
+    with (
+        patch.object(worker_settings, "WORKER_ALLOW_LOCAL_TEST_URLS", False),
+        patch(
+            "browser_worker.app.security.socket.getaddrinfo",
+            return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+        ),
+    ):
+        pin: dict[str, tuple[str, ...]] = {}
+        assert (
+            validate_portal_url(
+                "https://boards.greenhouse.io/acme/jobs/123",
+                require_ats_allowlist=True,
+                session_dns_pin=pin,
+            )
+            == "https://boards.greenhouse.io/acme/jobs/123"
+        )
+        assert (
+            validate_portal_url(
+                "https://jobs.lever.co/acme/role-1",
+                require_ats_allowlist=True,
+                session_dns_pin=pin,
+            )
+            == "https://jobs.lever.co/acme/role-1"
+        )
+        # Non-HTTPs & local hostnames & IP literals rejected even when public DNS mocked
+        for bad_url in (
+            "http://boards.greenhouse.io/acme/jobs/1",
+            "https://93.184.216.34/apply",
+            "https://localhost./apply",
+            "https://metadata.google.internal/computeMetadata/v1/",
+            "https://svc.internal/admin",
+            "https://127.0.0.1:8080/apply",
+        ):
+            with pytest.raises(WorkerURLError):
+                validate_portal_url(bad_url)
+
+    # 3. DNS resolving to prohibited internal IPs & DNS lookup failure
+    with patch.object(worker_settings, "WORKER_ALLOW_LOCAL_TEST_URLS", False):
+        for evil_ip in ("127.0.0.1", "10.0.0.2", "169.254.169.254", "100.64.1.9"):
+            with patch(
+                "browser_worker.app.security.socket.getaddrinfo",
+                return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", (evil_ip, 443))],
+            ):
+                with pytest.raises(WorkerURLError, match="prohibited internal IP"):
+                    validate_portal_url("https://boards.greenhouse.io/acme/jobs/1")
+
+        with patch(
+            "browser_worker.app.security.socket.getaddrinfo",
+            side_effect=OSError("DNS failure"),
+        ):
+            with pytest.raises(WorkerURLError, match="DNS lookup failed"):
+                validate_portal_url("https://boards.greenhouse.io/acme/jobs/1")
+
+    # 4. DNS rebinding detection mid-session
+    rebinding_pin: dict[str, tuple[str, ...]] = {}
+    with patch.object(worker_settings, "WORKER_ALLOW_LOCAL_TEST_URLS", False):
+        with patch(
+            "browser_worker.app.security.socket.getaddrinfo",
+            return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+        ):
+            validate_portal_url(
+                "https://careers.acme-test.com/jobs/1",
+                session_dns_pin=rebinding_pin,
+                is_navigation=True,
+            )
+        # Rebinding swap to completely disjoint IP must fail even if second IP looks public
+        with patch(
+            "browser_worker.app.security.socket.getaddrinfo",
+            return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))],
+        ):
+            with pytest.raises(WorkerURLError, match="DNS rebinding detected"):
+                validate_portal_url(
+                    "https://careers.acme-test.com/jobs/1",
+                    session_dns_pin=rebinding_pin,
+                    is_navigation=True,
+                )
+
+    # 5. Local mock URL toggle & non-loopback rejection even when toggle=True
+    with patch.object(worker_settings, "WORKER_ALLOW_LOCAL_TEST_URLS", False):
+        with pytest.raises(WorkerURLError):
+            validate_portal_url("http://127.0.0.1:8080/greenhouse/jobs/1")
+    with patch.object(worker_settings, "WORKER_ALLOW_LOCAL_TEST_URLS", True):
+        assert (
+            validate_portal_url("http://127.0.0.1:8080/greenhouse/jobs/1")
+            == "http://127.0.0.1:8080/greenhouse/jobs/1"
+        )
+        with pytest.raises(WorkerURLError):
+            validate_portal_url("http://169.254.169.254/latest/meta-data/")
+
+    # 6. Redirect to prohibited destination blocked in real Chromium + unconfigured secret fails 503
+    secret = "strong-phase36-worker-secret-98765"
+    with (
+        patch.object(worker_settings, "WORKER_SHARED_SECRET", ""),
+        patch.object(worker_settings, "AUTOFILL_WORKER_SECRET", ""),
+    ):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=worker_app),
+            base_url="https://worker.local",
+        ) as wc:
+            no_secret_res = await wc.post(
+                "/worker/v1/sessions/s-unconf/inspect",
+                json={
+                    "session_id": "s-unconf",
+                    "target_url": "https://example.com",
+                    "portal_provider": "direct_career",
+                },
+            )
+            assert no_secret_res.status_code == 503
+
+    # Production WorkerSettings rejects weak/empty secret or WORKER_ALLOW_LOCAL_TEST_URLS=True
+    with pytest.raises(ValueError, match="WORKER_SHARED_SECRET"):
+        WorkerSettings(ENVIRONMENT="production", WORKER_SHARED_SECRET="changeme")
+    with pytest.raises(ValueError, match="WORKER_ALLOW_LOCAL_TEST_URLS"):
+        WorkerSettings(
+            ENVIRONMENT="production",
+            WORKER_SHARED_SECRET="valid-strong-production-secret-32chars",
+            WORKER_ALLOW_LOCAL_TEST_URLS=True,
+        )
+
+    mgr = WorkerSessionManager()
+    with _LocalPortalServer() as portal:
+        with (
+            patch.object(worker_settings, "WORKER_SHARED_SECRET", secret),
+            patch.object(worker_settings, "WORKER_HEADLESS", True),
+            patch.object(worker_settings, "WORKER_ALLOW_LOCAL_TEST_URLS", True),
+            patch("browser_worker.app.main.worker_session_manager", mgr),
+        ):
+            try:
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=worker_app),
+                    base_url="https://worker.local",
+                ) as wc:
+                    redir = await wc.post(
+                        "/worker/v1/sessions/s-redir/inspect",
+                        json={
+                            "session_id": "s-redir",
+                            "target_url": f"http://127.0.0.1:{portal.port}/redirect-to-metadata",
+                            "portal_provider": "direct_career",
+                        },
+                        headers={"Authorization": f"Bearer {secret}"},
+                    )
+                    assert redir.status_code == 400
+                    assert mgr.get_active_session_id() is None
+
+                    # Active session A open: verify concurrent session B returns 409
+                    res_a = await wc.post(
+                        "/worker/v1/sessions/sess-a/inspect",
+                        json={
+                            "session_id": "sess-a",
+                            "target_url": f"http://127.0.0.1:{portal.port}/lever/apply",
+                            "portal_provider": "lever",
+                            "open_interactive": True,
+                        },
+                        headers={"Authorization": f"Bearer {secret}"},
+                    )
+                    assert res_a.status_code == 200
+                    res_b = await wc.post(
+                        "/worker/v1/sessions/sess-b/inspect",
+                        json={
+                            "session_id": "sess-b",
+                            "target_url": f"http://127.0.0.1:{portal.port}/careers/apply",
+                            "portal_provider": "direct_career",
+                            "open_interactive": True,
+                        },
+                        headers={"Authorization": f"Bearer {secret}"},
+                    )
+                    assert res_b.status_code == 409
+            finally:
+                await mgr.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_phase36_backend_worker_url_security_and_contract_compatibility() -> None:
+    """
+    Verify backend worker URL rules and schema/client contract compatibility:
+    - http://localhost and http://127.0.0.1 allowed only in non-production.
+    - Remote HTTP worker URL rejected; remote HTTPS accepted.
+    - Missing worker secret rejected cleanly by backend worker_client.
+    - Production Settings rejects http:// worker URLs and weak/missing AUTOFILL_WORKER_SECRET.
+    """
+    from app.core.config import Settings
+    from app.services.autofill.exceptions import BrowserAutomationError
+    from app.services.autofill.worker_client import (
+        _worker_headers,
+        validate_worker_base_url,
+        worker_close_session,
+        worker_fill_portal,
+        worker_inspect_portal,
+        worker_verify_portal_submission,
+    )
+
+    assert validate_worker_base_url("http://localhost:8090/", is_production=False) == (
+        "http://localhost:8090"
+    )
+    assert validate_worker_base_url("http://127.0.0.1:8090", is_production=False) == (
+        "http://127.0.0.1:8090"
+    )
+    assert validate_worker_base_url("https://worker.example.com/", is_production=True) == (
+        "https://worker.example.com"
+    )
+
+    for bad_worker_url, is_prod in (
+        ("http://remote-worker.example.com", False),
+        ("http://10.0.0.15:8090", False),
+        ("http://localhost:8090", True),
+        ("https://user:pass@worker.example.com", False),
+        ("ftp://worker.example.com", False),
+    ):
+        with pytest.raises(BrowserAutomationError):
+            validate_worker_base_url(bad_worker_url, is_production=is_prod)
+
+    with patch.object(settings, "AUTOFILL_WORKER_SECRET", ""):
+        with pytest.raises(BrowserAutomationError, match="AUTOFILL_WORKER_SECRET"):
+            _worker_headers()
+
+    with pytest.raises(ValueError, match="AUTOFILL_WORKER_URL must use HTTPS"):
+        Settings(
+            ENVIRONMENT="production",
+            DEBUG=False,
+            JWT_SECRET_KEY="a" * 40,
+            DATABASE_URL="postgresql+asyncpg://u:pw@db.example.com/app",
+            AUTOFILL_WORKER_URL="http://worker.example.com",
+            AUTOFILL_WORKER_SECRET="s" * 24,
+        )
+    with pytest.raises(ValueError, match="AUTOFILL_WORKER_SECRET"):
+        Settings(
+            ENVIRONMENT="production",
+            DEBUG=False,
+            JWT_SECRET_KEY="a" * 40,
+            DATABASE_URL="postgresql+asyncpg://u:pw@db.example.com/app",
+            AUTOFILL_WORKER_URL="https://worker.example.com",
+            AUTOFILL_WORKER_SECRET="changeme",
+        )
+
+    # Full request/response round-trip compatibility across inspect/fill/verify/delete
+    if str(_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_REPO_ROOT))
+    from browser_worker.app.config import worker_settings
+    from browser_worker.app.main import app as worker_app
+    from browser_worker.app.schemas import (
+        WorkerFillResponse,
+        WorkerInspectResponse,
+        WorkerVerifyPortalResponse,
+    )
+
+    shared = "compat-check-shared-secret-value-123"
+    real_async_client = httpx.AsyncClient
+    with (
+        patch.object(settings, "AUTOFILL_WORKER_URL", "https://worker.local"),
+        patch.object(settings, "AUTOFILL_WORKER_SECRET", shared),
+        patch.object(worker_settings, "WORKER_SHARED_SECRET", shared),
+        patch(
+            "app.services.autofill.worker_client.httpx.AsyncClient",
+            side_effect=functools.partial(
+                real_async_client,
+                transport=httpx.ASGITransport(app=worker_app),
+            ),
+        ),
+        patch("browser_worker.app.main.worker_session_manager") as mock_mgr,
+    ):
+        mock_mgr.inspect = AsyncMock(
+            return_value=WorkerInspectResponse(
+                session_id="s-compat",
+                portal_provider="greenhouse",
+                final_url="https://boards.greenhouse.io/acme/jobs/1",
+                page_title="Acme",
+                form_detected=True,
+                detected_fields=[],
+                session_kept_open=True,
+                message="ok",
+            )
+        )
+        mock_mgr.fill = AsyncMock(
+            return_value=WorkerFillResponse(
+                session_id="s-compat",
+                final_url="https://boards.greenhouse.io/acme/jobs/1",
+                page_title="Acme",
+                form_detected=True,
+                filled_count=2,
+                verified_count=2,
+                resume_status="attached_verified",
+                session_kept_open=True,
+                message="filled",
+            )
+        )
+        mock_mgr.verify_portal_submission = AsyncMock(
+            return_value=WorkerVerifyPortalResponse(
+                session_id="s-compat",
+                verification_status="submitted_verified",
+                submitted_verified=True,
+                current_url="https://boards.greenhouse.io/acme/confirmation",
+                confirmation_reference="REF-1",
+                evidence=["Confirmation URL observed"],
+                session_closed=True,
+            )
+        )
+        mock_mgr.close_session = AsyncMock(return_value=True)
+
+        insp = await worker_inspect_portal(
+            session_id="s-compat",
+            target_url="https://boards.greenhouse.io/acme/jobs/1",
+            portal_provider="greenhouse",
+        )
+        assert insp["form_detected"] is True
+        fill = await worker_fill_portal(
+            session_id="s-compat",
+            target_url="https://boards.greenhouse.io/acme/jobs/1",
+            portal_provider="greenhouse",
+            fields=[],
+        )
+        assert fill["resume_status"] == "attached_verified"
+        ver = await worker_verify_portal_submission(
+            session_id="s-compat",
+            target_url="https://boards.greenhouse.io/acme/jobs/1",
+            portal_provider="greenhouse",
+        )
+        assert ver["submitted_verified"] is True
+        await worker_close_session("s-compat")
+        mock_mgr.close_session.assert_awaited_once_with("s-compat")

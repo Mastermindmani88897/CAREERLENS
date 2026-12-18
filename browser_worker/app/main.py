@@ -87,7 +87,10 @@ async def verify_portal_submission(
 ) -> WorkerVerifyPortalResponse:
     if payload.session_id != session_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Session ID mismatch.")
-    return await worker_session_manager.verify_portal_submission(payload)
+    try:
+        return await worker_session_manager.verify_portal_submission(payload)
+    except (ValueError, WorkerURLError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @app.delete(

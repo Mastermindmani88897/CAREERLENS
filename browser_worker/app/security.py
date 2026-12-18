@@ -27,8 +27,6 @@ def require_worker_auth(
     """Enforce constant-time Bearer secret verification between backend and worker."""
     expected = worker_settings.effective_secret
     if not expected:
-        if worker_settings.ENVIRONMENT.lower() == "test":
-            return
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Browser worker authentication secret is not configured.",
@@ -48,7 +46,7 @@ def require_worker_auth(
 
 
 def is_prohibited_ip(ip_str: str) -> bool:
-    """Return True if IP falls within loopback, private, link-local, metadata, or CGNAT space."""
+    """Return True if IP is loopback, private, link-local, metadata, CGNAT, or non-global."""
     try:
         ip = ipaddress.ip_address(ip_str.strip())
     except ValueError:
@@ -64,6 +62,7 @@ def is_prohibited_ip(ip_str: str) -> bool:
         or ip.is_reserved
         or ip.is_multicast
         or ip.is_unspecified
+        or not ip.is_global
     ):
         return True
 
@@ -73,15 +72,65 @@ def is_prohibited_ip(ip_str: str) -> bool:
     return False
 
 
+_PROHIBITED_HOSTNAMES = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "ip6-localhost",
+        "ip6-loopback",
+        "metadata",
+        "metadata.google.internal",
+        "instance-data",
+    }
+)
+
+_PROHIBITED_SUFFIXES = (
+    ".local",
+    ".localhost",
+    ".localdomain",
+    ".internal",
+    ".home",
+    ".arpa",
+)
+
+
+def _is_loopback_test_host(hostname: str) -> bool:
+    return hostname in ("127.0.0.1", "localhost", "::1")
+
+
+def resolve_and_validate_host(hostname: str, port: int) -> tuple[str, ...]:
+    """Resolve hostname via DNS and fail closed if lookup fails or returns any prohibited IP."""
+    try:
+        infos = socket.getaddrinfo(hostname, port, proto=socket.IPPROTO_TCP)
+    except OSError as exc:
+        raise WorkerURLError(f"DNS lookup failed for '{hostname}': {exc}") from exc
+    if not infos:
+        raise WorkerURLError(f"No DNS records found for '{hostname}'.")
+
+    ips: list[str] = []
+    for info in infos:
+        raw_ip = str(info[4][0])
+        if is_prohibited_ip(raw_ip):
+            raise WorkerURLError(
+                f"Destination host '{hostname}' resolved to prohibited internal IP."
+            )
+        if raw_ip not in ips:
+            ips.append(raw_ip)
+    return tuple(sorted(ips))
+
+
 def validate_portal_url(
     url: str,
     *,
     require_ats_allowlist: bool = False,
     resolve_dns: bool = True,
+    session_dns_pin: dict[str, tuple[str, ...]] | None = None,
+    is_navigation: bool = True,
 ) -> str:
     """
-    Validate an employer application portal URL prior to Chromium navigation.
+    Validate an employer application portal URL prior to Chromium navigation or request.
     Rejects local/private/metadata network targets unless WORKER_ALLOW_LOCAL_TEST_URLS=True.
+    Protects against DNS rebinding when session_dns_pin is provided.
     """
     if not url or not isinstance(url, str):
         raise WorkerURLError("Target URL cannot be empty.")
@@ -95,12 +144,12 @@ def validate_portal_url(
     if parsed.username or parsed.password:
         raise WorkerURLError("URLs containing embedded credentials are prohibited.")
 
-    hostname = (parsed.hostname or "").lower().strip()
+    hostname = (parsed.hostname or "").rstrip(".").lower().strip()
     if not hostname:
         raise WorkerURLError("Target URL must specify a hostname.")
 
     allow_local = bool(worker_settings.WORKER_ALLOW_LOCAL_TEST_URLS)
-    if allow_local and hostname in ("127.0.0.1", "localhost"):
+    if allow_local and _is_loopback_test_host(hostname):
         if scheme not in ("http", "https"):
             raise WorkerURLError("Local test portal URL must use http or https.")
         return cleaned
@@ -110,12 +159,13 @@ def validate_portal_url(
 
     try:
         ipaddress.ip_address(hostname)
-        raise WorkerURLError("Direct IP address hostnames are prohibited.")
     except ValueError:
         pass
+    else:
+        raise WorkerURLError("Direct IP address hostnames are prohibited.")
 
-    if hostname in ("localhost", "localhost.localdomain") or hostname.endswith(".local"):
-        raise WorkerURLError(f"Prohibited local hostname '{hostname}'.")
+    if hostname in _PROHIBITED_HOSTNAMES or hostname.endswith(_PROHIBITED_SUFFIXES):
+        raise WorkerURLError(f"Prohibited local or internal hostname '{hostname}'.")
 
     if require_ats_allowlist:
         allowed = [
@@ -126,17 +176,14 @@ def validate_portal_url(
 
     if resolve_dns:
         port = parsed.port or 443
-        try:
-            infos = socket.getaddrinfo(hostname, port, proto=socket.IPPROTO_TCP)
-        except OSError as exc:
-            raise WorkerURLError(f"DNS lookup failed for '{hostname}': {exc}") from exc
-        if not infos:
-            raise WorkerURLError(f"No DNS records found for '{hostname}'.")
-        for info in infos:
-            ip_val = str(info[4][0])
-            if is_prohibited_ip(ip_val):
+        resolved_ips = resolve_and_validate_host(hostname, port)
+        if session_dns_pin is not None:
+            pinned = session_dns_pin.get(hostname)
+            if pinned is None:
+                session_dns_pin[hostname] = resolved_ips
+            elif is_navigation and not (set(resolved_ips) & set(pinned)):
                 raise WorkerURLError(
-                    f"Destination host '{hostname}' resolved to prohibited internal IP."
+                    f"DNS rebinding detected for '{hostname}': resolved IPs changed mid-session."
                 )
 
     return cleaned
