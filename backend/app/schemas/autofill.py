@@ -737,14 +737,28 @@ class AutofillPreviewResponse(BaseModel):
     expires_at: datetime
 
 
+class ActiveSessionBriefSchema(BaseModel):
+    """Identifies the single currently active external application session, if any."""
+
+    session_id: uuid.UUID
+    opportunity_id: uuid.UUID
+    opportunity_title: str | None = None
+    status: str
+
+
 class AutofillCapabilitiesResponse(BaseModel):
     """Runtime availability status for external browser automation vs guided preparation."""
 
     autofill_enabled: bool
+    worker_configured: bool = False
     browser_automation_available: bool
     manual_preparation_available: bool = True
-    supported_ats_providers: list[str] = Field(default_factory=lambda: ["greenhouse", "lever"])
+    single_application_only: bool = True
+    supported_ats_providers: list[str] = Field(
+        default_factory=lambda: ["greenhouse", "lever", "direct_career"]
+    )
     allowed_ats_domains: list[str] = Field(default_factory=list)
+    active_session: ActiveSessionBriefSchema | None = None
     reason: str
 
 
@@ -811,3 +825,64 @@ class AutofillSessionListResponse(BaseModel):
 
     items: list[AutofillSessionResponse] = Field(default_factory=list)
     total: int = 0
+
+
+class SingleApplicationApplyRequest(BaseModel):
+    """Phase 36 request to start or resume a single-opportunity external application."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    opportunity_id: uuid.UUID
+    resume_id: uuid.UUID | None = None
+    allow_direct_career: bool = True
+    open_interactive: bool = True
+
+
+class SingleApplicationAnswersRequest(BaseModel):
+    """Phase 36 request to submit user-supplied missing fields/answers for filling."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    answers: dict[str, Any] = Field(default_factory=dict)
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class VerifyPortalSubmissionRequest(BaseModel):
+    """Phase 36 request to verify employer confirmation after user presses Submit on portal."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    wait_seconds: float = Field(default=1.5, ge=0.0, le=10.0)
+
+
+class SingleApplicationStateResponse(BaseModel):
+    """Unified single-opportunity application workflow response (no batching)."""
+
+    session_id: uuid.UUID
+    opportunity_id: uuid.UUID
+    opportunity_title: str
+    opportunity_company: str
+    target_url: str
+    portal_provider: str
+    session_status: str
+    workflow_stage: str
+    browser_automation_available: bool
+    browser_automation_used: bool
+    manual_continue_required: bool
+    form_detected: bool = False
+    detected_fields: list[DetectedFormFieldSchema] = Field(default_factory=list)
+    field_mappings: list[FieldMappingItemSchema] = Field(default_factory=list)
+    missing_mandatory_fields: list[PreparationMissingFieldSchema] = Field(default_factory=list)
+    questions: list[ApplicationQuestionSchema] = Field(default_factory=list)
+    saved_answers: dict[str, str] = Field(default_factory=dict)
+    execution_summary: ExecutionSummarySchema | None = None
+    resume_attachment: ResumeAttachmentResultSchema | None = None
+    resume_filename: str | None = None
+    linked_application_id: uuid.UUID | None = None
+    linked_application_status: str | None = None
+    verification_status: str | None = None
+    confirmation_reference: str | None = None
+    verification_evidence: list[str] = Field(default_factory=list)
+    guidance_message: str
+    expires_at: datetime
+    updated_at: datetime

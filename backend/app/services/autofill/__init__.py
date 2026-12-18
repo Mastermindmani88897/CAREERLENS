@@ -13,6 +13,7 @@ from app.services.autofill.browser_manager import (
 )
 from app.services.autofill.exceptions import (
     AccessRestrictedError,
+    ActiveApplicationConflictError,
     AnswerValidationError,
     AutofillDisabledError,
     AutofillError,
@@ -73,6 +74,7 @@ from app.services.autofill.question_service import (
     validate_and_normalize_answer,
 )
 from app.services.autofill.session_service import (
+    apply_single_opportunity_answers,
     build_application_questions_response,
     build_autofill_execution_response,
     build_autofill_preview_response,
@@ -93,6 +95,7 @@ from app.services.autofill.session_service import (
     execute_autofill_session,
     get_autofill_capabilities,
     get_autofill_session_by_id,
+    get_runtime_capabilities_for_user,
     get_session_questions,
     inspect_autofill_session,
     list_autofill_sessions_for_user,
@@ -101,8 +104,10 @@ from app.services.autofill.session_service import (
     record_verified_application_tracking,
     save_preparation_answers,
     save_session_answers,
+    start_single_opportunity_application,
     submit_confirmed_application,
     update_single_session_answer,
+    verify_single_opportunity_portal_submission,
 )
 from app.services.autofill.submission_service import (
     ReadinessCheckItem,
@@ -125,6 +130,7 @@ from app.services.autofill.url_validator import (
 
 __all__ = [
     "AccessRestrictedError",
+    "ActiveApplicationConflictError",
     "AnswerValidationError",
     "AutofillError",
     "AutofillDisabledError",
@@ -185,7 +191,11 @@ __all__ = [
     "prepare_application_packet",
     "save_preparation_answers",
     "get_autofill_capabilities",
+    "get_runtime_capabilities_for_user",
     "list_autofill_sessions_for_user",
+    "start_single_opportunity_application",
+    "apply_single_opportunity_answers",
+    "verify_single_opportunity_portal_submission",
     "inspect_autofill_session",
     "execute_autofill_session",
     "get_autofill_session_by_id",

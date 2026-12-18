@@ -24,6 +24,7 @@ import type {
   MissingFieldsResponse,
   ReviewSummaryResponse,
   SaveAnswersRequest,
+  SingleApplicationStateResponse,
   SubmissionReadinessResponse,
   SubmissionResultResponse,
   SubmissionVerificationResponse,
@@ -548,5 +549,57 @@ export async function savePreparationAnswers(
       answers,
       ...(notes !== undefined ? { notes } : {}),
     }
+  )
+}
+
+export async function applySingleOpportunity(
+  opportunityId: string,
+  options: {
+    resumeId?: string | null
+    allowDirectCareer?: boolean
+    openInteractive?: boolean
+  } = {},
+  token?: string
+): Promise<SingleApplicationStateResponse> {
+  return requestAutofillJson<SingleApplicationStateResponse>(
+    '/api/v1/autofill/apply',
+    'POST',
+    token,
+    {
+      opportunity_id: opportunityId,
+      ...(options.resumeId ? { resume_id: options.resumeId } : {}),
+      allow_direct_career: options.allowDirectCareer ?? true,
+      open_interactive: options.openInteractive ?? true,
+    }
+  )
+}
+
+export async function applySingleOpportunityAnswers(
+  sessionId: string,
+  answers: Record<string, unknown>,
+  notes?: string | null,
+  token?: string
+): Promise<SingleApplicationStateResponse> {
+  return requestAutofillJson<SingleApplicationStateResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/apply-answers`,
+    'POST',
+    token,
+    {
+      answers,
+      ...(notes !== undefined ? { notes } : {}),
+    }
+  )
+}
+
+export async function verifyPortalSubmission(
+  sessionId: string,
+  waitSeconds = 1.5,
+  token?: string
+): Promise<SingleApplicationStateResponse> {
+  return requestAutofillJson<SingleApplicationStateResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/verify-portal-submission`,
+    'POST',
+    token,
+    { wait_seconds: waitSeconds }
   )
 }

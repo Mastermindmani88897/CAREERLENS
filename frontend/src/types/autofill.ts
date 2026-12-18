@@ -502,12 +502,22 @@ export interface FinalReviewResponse {
   submission?: SubmissionResultResponse | null
 }
 
+export interface ActiveSessionBrief {
+  session_id: string
+  opportunity_id: string
+  opportunity_title?: string | null
+  status: string
+}
+
 export interface AutofillCapabilitiesResponse {
   autofill_enabled: boolean
+  worker_configured?: boolean
   browser_automation_available: boolean
   manual_preparation_available: boolean
+  single_application_only?: boolean
   supported_ats_providers: string[]
   allowed_ats_domains: string[]
+  active_session?: ActiveSessionBrief | null
   reason: string
 }
 
@@ -548,4 +558,35 @@ export interface ApplicationPreparationPacketResponse {
 export interface AutofillSessionListResponse {
   items: AutofillSessionResponse[]
   total: number
+}
+
+export interface SingleApplicationStateResponse {
+  session_id: string
+  opportunity_id: string
+  opportunity_title: string
+  opportunity_company: string
+  target_url: string
+  portal_provider: string
+  session_status: string
+  workflow_stage: string
+  browser_automation_available: boolean
+  browser_automation_used: boolean
+  manual_continue_required: boolean
+  form_detected: boolean
+  detected_fields: DetectedFormField[]
+  field_mappings: FieldMappingItem[]
+  missing_mandatory_fields: PreparationMissingField[]
+  questions: ApplicationQuestion[]
+  saved_answers: Record<string, string>
+  execution_summary?: ExecutionSummary | null
+  resume_attachment?: ResumeAttachmentResult | null
+  resume_filename?: string | null
+  linked_application_id?: string | null
+  linked_application_status?: string | null
+  verification_status?: string | null
+  confirmation_reference?: string | null
+  verification_evidence: string[]
+  guidance_message: string
+  expires_at: string
+  updated_at: string
 }

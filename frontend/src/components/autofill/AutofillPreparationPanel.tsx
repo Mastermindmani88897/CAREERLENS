@@ -39,6 +39,8 @@ import { AutofillFinalSubmissionSection } from '@/components/autofill/AutofillFi
 import { AutofillReviewSection } from '@/components/autofill/AutofillReviewSection'
 import {
   AutofillError,
+  applySingleOpportunity,
+  applySingleOpportunityAnswers,
   cancelAutofillSession,
   executeAutofillSession,
   getAutofillCapabilities,
@@ -47,6 +49,7 @@ import {
   prepareApplicationPacket,
   prepareAutofillSession,
   savePreparationAnswers,
+  verifyPortalSubmission,
 } from '@/services/autofillService'
 import type {
   ApplicationPreparationPacketResponse,
@@ -57,6 +60,7 @@ import type {
   AutofillSessionResponse,
   ReviewSummary,
   ReviewSummaryResponse,
+  SingleApplicationStateResponse,
   SubmissionResultResponse,
 } from '@/types/autofill'
 
@@ -116,6 +120,13 @@ export function AutofillPreparationPanel({
     null
   )
   const [preparingPacket, setPreparingPacket] = React.useState(false)
+  const [singleAppState, setSingleAppState] =
+    React.useState<SingleApplicationStateResponse | null>(null)
+  const [singleApplying, setSingleApplying] = React.useState(false)
+  const [singleAnswers, setSingleAnswers] = React.useState<Record<string, string>>({})
+  const [savingSingleAnswers, setSavingSingleAnswers] = React.useState(false)
+  const [verifyingPortal, setVerifyingPortal] = React.useState(false)
+  const [cancellingActiveLock, setCancellingActiveLock] = React.useState(false)
   const [resumableSession, setResumableSession] =
     React.useState<AutofillSessionResponse | null>(null)
   const [session, setSession] = React.useState<AutofillSessionResponse | null>(
@@ -243,6 +254,94 @@ export function AutofillPreparationPanel({
     setReviewQuestions(resumableSession.questions)
     setReviewSummary(resumableSession.review_summary ?? null)
     setResumableSession(null)
+  }
+
+  const handleApplySingleOpportunity = async () => {
+    setSingleApplying(true)
+    setError(null)
+    try {
+      const state = await applySingleOpportunity(opportunityId, {
+        allowDirectCareer: true,
+        openInteractive: true,
+      })
+      setSingleAppState(state)
+      setSingleAnswers(state.saved_answers || {})
+      setResumableSession(null)
+      onApplicationUpdated?.()
+    } catch (err: unknown) {
+      const msg =
+        err instanceof AutofillError || err instanceof Error
+          ? err.message
+          : 'Failed to start external application workflow.'
+      setError(msg)
+    } finally {
+      setSingleApplying(false)
+    }
+  }
+
+  const handleApplySingleAnswers = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!singleAppState) return
+    setSavingSingleAnswers(true)
+    setError(null)
+    try {
+      const updated = await applySingleOpportunityAnswers(
+        singleAppState.session_id,
+        singleAnswers
+      )
+      setSingleAppState(updated)
+      setSingleAnswers(updated.saved_answers || {})
+      onApplicationUpdated?.()
+    } catch (err: unknown) {
+      const msg =
+        err instanceof AutofillError || err instanceof Error
+          ? err.message
+          : 'Failed to apply user-supplied answers.'
+      setError(msg)
+    } finally {
+      setSavingSingleAnswers(false)
+    }
+  }
+
+  const handleVerifyPortalSubmission = async () => {
+    if (!singleAppState) return
+    setVerifyingPortal(true)
+    setError(null)
+    try {
+      const updated = await verifyPortalSubmission(singleAppState.session_id)
+      setSingleAppState(updated)
+      if (updated.workflow_stage === 'submitted_verified') {
+        onApplicationUpdated?.()
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof AutofillError || err instanceof Error
+          ? err.message
+          : 'Unable to verify employer submission.'
+      setError(msg)
+    } finally {
+      setVerifyingPortal(false)
+    }
+  }
+
+  const handleCancelConflictingActive = async () => {
+    const active = capabilities?.active_session
+    if (!active) return
+    setCancellingActiveLock(true)
+    setError(null)
+    try {
+      await cancelAutofillSession(active.session_id)
+      const caps = await getAutofillCapabilities().catch(() => null)
+      if (caps) setCapabilities(caps)
+    } catch (err: unknown) {
+      const msg =
+        err instanceof AutofillError || err instanceof Error
+          ? err.message
+          : 'Failed to cancel active session.'
+      setError(msg)
+    } finally {
+      setCancellingActiveLock(false)
+    }
   }
 
   const handlePrepare = async () => {
@@ -507,9 +606,69 @@ export function AutofillPreparationPanel({
               </div>
             )}
 
+            {/* Single Active Application Lock Banner (Phase 36) */}
+            {capabilities?.active_session &&
+              capabilities.active_session.opportunity_id !== opportunityId && (
+                <div
+                  role="alert"
+                  data-testid="active-application-lock-banner"
+                  className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                >
+                  <span>
+                    <strong>One Active Application at a Time:</strong> You currently have an open application for{' '}
+                    <span className="font-semibold">
+                      {capabilities.active_session.opportunity_title || 'another opportunity'}
+                    </span>
+                    . Finish or cancel it before starting another.
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Link
+                      to={`/opportunities/${capabilities.active_session.opportunity_id}`}
+                      className="underline font-semibold"
+                    >
+                      Open Active Role
+                    </Link>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={cancellingActiveLock}
+                      onClick={() => void handleCancelConflictingActive()}
+                      className="h-7 text-xs"
+                    >
+                      {cancellingActiveLock ? 'Cancelling...' : 'Cancel Active Session'}
+                    </Button>
+                  </div>
+                </div>
+              )}
+
             {/* Action Bar */}
             {(!session || session.status === 'cancelled') && (
               <div className="flex flex-wrap items-center gap-3">
+                {capabilities?.browser_automation_available && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => void handleApplySingleOpportunity()}
+                    disabled={singleApplying}
+                    data-testid="apply-single-opportunity-btn"
+                  >
+                    {singleApplying ? (
+                      <>
+                        <Loader2
+                          className="mr-2 h-4 w-4 animate-spin"
+                          aria-hidden="true"
+                        />
+                        Opening Employer Portal...
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="mr-2 h-4 w-4" aria-hidden="true" />
+                        Apply with Automated Assistant
+                      </>
+                    )}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   size="sm"
@@ -590,6 +749,180 @@ export function AutofillPreparationPanel({
                   >
                     Resume Unfinished Preparation
                   </Button>
+                )}
+              </div>
+            )}
+
+            {/* Unified Phase 36 Single-Opportunity Portal Automation Card */}
+            {singleAppState && (!session || session.status === 'cancelled') && (
+              <div
+                data-testid="single-application-workflow-card"
+                className="rounded-lg border border-primary/30 bg-primary/5 p-4 space-y-4 text-xs"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-border/60 pb-3">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-sm text-foreground">
+                        {singleAppState.opportunity_title} — {singleAppState.opportunity_company}
+                      </span>
+                      <Badge variant="outline" className="capitalize text-[10px]">
+                        Stage: {singleAppState.workflow_stage.replace(/_/g, ' ')}
+                      </Badge>
+                      {singleAppState.linked_application_status && (
+                        <Badge variant="secondary" className="capitalize text-[10px]">
+                          Tracking: {singleAppState.linked_application_status}
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-muted-foreground mt-1">{singleAppState.guidance_message}</p>
+                  </div>
+                  <a
+                    href={singleAppState.target_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center rounded-md border border-input bg-background px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted shrink-0"
+                  >
+                    Open Employer Portal
+                  </a>
+                </div>
+
+                {singleAppState.execution_summary && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="rounded border border-border bg-background p-2">
+                      <span className="text-muted-foreground block">Detected</span>
+                      <span className="font-bold text-sm">
+                        {singleAppState.execution_summary.total_detected_fields}
+                      </span>
+                    </div>
+                    <div className="rounded border border-border bg-background p-2">
+                      <span className="text-muted-foreground block">Filled</span>
+                      <span className="font-bold text-sm text-emerald-600">
+                        {singleAppState.execution_summary.filled_count}
+                      </span>
+                    </div>
+                    <div className="rounded border border-border bg-background p-2">
+                      <span className="text-muted-foreground block">Resume</span>
+                      <span className="font-bold text-sm capitalize">
+                        {singleAppState.resume_attachment?.status.replace(/_/g, ' ') || 'N/A'}
+                      </span>
+                    </div>
+                    <div className="rounded border border-border bg-background p-2">
+                      <span className="text-muted-foreground block">Failed</span>
+                      <span className="font-bold text-sm text-destructive">
+                        {singleAppState.execution_summary.failed_count}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {singleAppState.workflow_stage !== 'submitted_verified' &&
+                  singleAppState.workflow_stage !== 'cancelled' && (
+                    <form
+                      onSubmit={(e) => void handleApplySingleAnswers(e)}
+                      className="space-y-3 border-t border-border/60 pt-3"
+                    >
+                      {singleAppState.questions
+                        .filter((q) => !q.answer || q.required)
+                        .map((q) => (
+                          <div key={q.field_key} className="space-y-1">
+                            <label
+                              htmlFor={`single-q-${q.field_key}`}
+                              className="block font-medium text-foreground"
+                            >
+                              {q.question_text} {q.required ? '*' : ''}
+                            </label>
+                            <input
+                              id={`single-q-${q.field_key}`}
+                              type="text"
+                              value={singleAnswers[q.field_key] || ''}
+                              onChange={(e) =>
+                                setSingleAnswers((prev) => ({
+                                  ...prev,
+                                  [q.field_key]: e.target.value,
+                                }))
+                              }
+                              placeholder={`Enter ${q.question_text}`}
+                              className="w-full rounded border border-input bg-background px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
+                        ))}
+
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="single-cover-letter"
+                          className="block font-medium text-foreground"
+                        >
+                          Cover Letter (Optional Candidate Input)
+                        </label>
+                        <textarea
+                          id="single-cover-letter"
+                          rows={2}
+                          value={singleAnswers.cover_letter || ''}
+                          onChange={(e) =>
+                            setSingleAnswers((prev) => ({
+                              ...prev,
+                              cover_letter: e.target.value,
+                            }))
+                          }
+                          placeholder="Optional tailored cover letter to populate into portal..."
+                          className="w-full rounded border border-input bg-background px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="submit"
+                          size="sm"
+                          variant="outline"
+                          disabled={savingSingleAnswers}
+                          data-testid="apply-single-answers-btn"
+                        >
+                          {savingSingleAnswers
+                            ? 'Populating Answers...'
+                            : 'Fill Answers on Portal'}
+                        </Button>
+
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={verifyingPortal}
+                          onClick={() => void handleVerifyPortalSubmission()}
+                          data-testid="verify-portal-submission-btn"
+                        >
+                          {verifyingPortal ? (
+                            <>
+                              <Loader2
+                                className="mr-1.5 h-3.5 w-3.5 animate-spin"
+                                aria-hidden="true"
+                              />
+                              Checking Portal Confirmation...
+                            </>
+                          ) : (
+                            'Verify Employer Confirmation'
+                          )}
+                        </Button>
+                      </div>
+                    </form>
+                  )}
+
+                {singleAppState.verification_evidence.length > 0 && (
+                  <div
+                    role="status"
+                    data-testid="single-verification-evidence"
+                    className="rounded border border-emerald-500/30 bg-emerald-500/10 p-3 text-emerald-800 dark:text-emerald-300 space-y-1"
+                  >
+                    <p className="font-semibold">
+                      Verified Submission Evidence
+                      {singleAppState.confirmation_reference
+                        ? ` (Ref: ${singleAppState.confirmation_reference})`
+                        : ''}
+                    </p>
+                    <ul className="list-disc pl-4">
+                      {singleAppState.verification_evidence.map((ev, idx) => (
+                        <li key={idx}>{ev}</li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
               </div>
             )}

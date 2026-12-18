@@ -1,0 +1,808 @@
+"""Isolated Playwright browser automation engine for single-opportunity workflows."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import re
+import tempfile
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from .config import worker_settings
+from .schemas import (
+    WorkerFieldOutcome,
+    WorkerFieldSchema,
+    WorkerFillRequest,
+    WorkerFillResponse,
+    WorkerInspectRequest,
+    WorkerInspectResponse,
+    WorkerResumeAttachment,
+    WorkerVerifyPortalRequest,
+    WorkerVerifyPortalResponse,
+)
+from .security import WorkerURLError, is_prohibited_ip, validate_portal_url
+
+logger = logging.getLogger("careerlens.browser_worker")
+
+_BLOCKED_RESOURCE_TYPES = frozenset({"media", "websocket", "eventsource"})
+
+_CAPTCHA_MARKERS = (
+    "verify you are human",
+    "verify that you are not a robot",
+    "checking your browser",
+    "please solve the captcha",
+)
+_AUTH_MARKERS = (
+    "sign in to apply",
+    "log in to apply",
+    "authentication required",
+)
+_CONFIRMATION_MARKERS = (
+    "thank you for applying",
+    "thanks for applying",
+    "application has been received",
+    "we have received your application",
+    "your application has been submitted",
+    "application submitted",
+    "successfully applied",
+)
+_VALIDATION_MARKERS = (
+    "this field is required",
+    "please fill out this field",
+    "please enter a valid",
+    "missing required",
+    "please correct the errors",
+)
+_CONFIRM_REF_RE = re.compile(
+    r"(?:confirmation|application|reference|tracking)\s+(?:id|number|code|reference|ref|#)\s*"
+    r"[:#]\s*([A-Z0-9][A-Z0-9\-_]{4,31})",
+    re.IGNORECASE,
+)
+
+_DOM_DETECT_SCRIPT = """(portalProvider) => {
+    const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+    const pickForm = () => {
+        if (portalProvider === 'greenhouse') {
+            return document.querySelector('#application_form')
+                || document.querySelector('form[action*="greenhouse"]')
+                || document.querySelector('form.application-form')
+                || document.querySelector('form');
+        }
+        if (portalProvider === 'lever') {
+            return document.querySelector('form.application-form')
+                || document.querySelector('form[action*="lever"]')
+                || document.querySelector('form');
+        }
+        return document.querySelector('form');
+    };
+    const form = pickForm();
+    if (!form) return { formFound: false, rawFields: [] };
+
+    const resolveLabel = (el) => {
+        const aria = clean(el.getAttribute('aria-label'));
+        if (aria) return { label: aria, accessibleName: aria };
+        if (el.id) {
+            const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+            if (lbl) {
+                const txt = clean(lbl.innerText || lbl.textContent);
+                if (txt) return { label: txt, accessibleName: txt };
+            }
+        }
+        const parentLbl = el.closest('label');
+        if (parentLbl) {
+            const txt = clean(parentLbl.innerText || parentLbl.textContent);
+            if (txt) return { label: txt, accessibleName: txt };
+        }
+        const wrap = el.closest('.field, .application-question, .form-group, fieldset, div, p, li');
+        if (wrap) {
+            const lbl = wrap.querySelector('label, legend');
+            if (lbl) {
+                const txt = clean(lbl.innerText || lbl.textContent);
+                if (txt) return { label: txt, accessibleName: txt };
+            }
+        }
+        const ph = clean(el.getAttribute('placeholder'));
+        const nm = clean(el.getAttribute('name'));
+        return { label: ph || nm || 'Unnamed field', accessibleName: aria || ph };
+    };
+
+    const nonData = new Set(['hidden', 'submit', 'button', 'reset', 'image', 'password']);
+    const controls = Array.from(form.querySelectorAll('input, textarea, select'));
+    const rawFields = [];
+    const seenRadio = new Set();
+
+    for (const el of controls) {
+        const tag = el.tagName.toLowerCase();
+        const typeAttr = (el.getAttribute('type') || 'text').toLowerCase();
+        if (tag === 'input' && nonData.has(typeAttr)) continue;
+
+        const fieldType = tag === 'textarea' ? 'textarea' : tag === 'select' ? 'select' : typeAttr;
+        const nameAttr = clean(el.getAttribute('name')) || null;
+        const idAttr = clean(el.getAttribute('id')) || null;
+
+        if (fieldType === 'radio' && nameAttr) {
+            if (seenRadio.has(nameAttr)) continue;
+            seenRadio.add(nameAttr);
+        }
+
+        const { label, accessibleName } = resolveLabel(el);
+        const required = el.hasAttribute('required')
+            || el.getAttribute('aria-required') === 'true'
+            || /\\*$/.test(label);
+
+        let options = [];
+        if (tag === 'select') {
+            options = Array.from(el.options || [])
+                .filter((o) => clean(o.value) || clean(o.text))
+                .map((o) => ({ label: clean(o.text) || clean(o.value), value: clean(o.value) }));
+        } else if (fieldType === 'radio' && nameAttr) {
+            const escapedName = CSS.escape(nameAttr);
+            const radios = form.querySelectorAll(`input[type="radio"][name="${escapedName}"]`);
+            options = Array.from(radios).map((r) => {
+                const rl = resolveLabel(r);
+                return { label: rl.label || clean(r.value), value: clean(r.value) || rl.label };
+            });
+        }
+
+        const strategies = [];
+        if (idAttr) strategies.push({ strategy: 'css', value: `#${CSS.escape(idAttr)}` });
+        if (nameAttr) {
+            strategies.push({ strategy: 'css', value: `${tag}[name="${CSS.escape(nameAttr)}"]` });
+        }
+        if (label && label !== 'Unnamed field') {
+            strategies.push({ strategy: 'label', value: label });
+        }
+
+        let currentValue = '';
+        if (fieldType === 'checkbox') currentValue = el.checked ? 'true' : '';
+        else currentValue = clean(el.value);
+
+        rawFields.push({
+            field_key: nameAttr || idAttr || `field_${rawFields.length}`,
+            label: label.replace(/\\s*\\*\\s*$/, '').trim() || nameAttr || idAttr || 'Field',
+            accessible_name: accessibleName,
+            field_type: fieldType,
+            tag_name: tag,
+            name_attr: nameAttr,
+            id_attr: idAttr,
+            required: Boolean(required),
+            placeholder: clean(el.getAttribute('placeholder')) || null,
+            autocomplete: clean(el.getAttribute('autocomplete')) || null,
+            accept: clean(el.getAttribute('accept')) || null,
+            multiple: Boolean(el.multiple),
+            disabled: Boolean(el.disabled),
+            readonly: Boolean(el.readOnly),
+            current_value: currentValue || null,
+            options,
+            locator_strategies: strategies,
+        });
+    }
+    return { formFound: true, rawFields };
+}"""
+
+
+@dataclass
+class ActiveBrowserSession:
+    """In-memory handle for a single open interactive employer portal session."""
+
+    session_id: str
+    target_url: str
+    portal_provider: str
+    playwright: Any
+    browser: Any
+    context: Any
+    page: Any
+    expires_at: datetime
+    temp_dirs: list[Path] = field(default_factory=list)
+
+    async def close(self) -> None:
+        for tdir in self.temp_dirs:
+            try:
+                for p in tdir.iterdir():
+                    p.unlink(missing_ok=True)
+                tdir.rmdir()
+            except OSError:
+                pass
+        self.temp_dirs.clear()
+        for target in (self.context, self.browser):
+            if target is not None:
+                try:
+                    await target.close()
+                except Exception:
+                    pass
+        if self.playwright is not None:
+            try:
+                await self.playwright.stop()
+            except Exception:
+                pass
+
+
+class ActiveApplicationConflictError(RuntimeError):
+    """Raised when attempting a second simultaneous browser application."""
+
+    def __init__(self, active_session_id: str) -> None:
+        super().__init__(
+            f"Another application browser session ({active_session_id}) is already active. "
+            "Finish or close it before starting a new application."
+        )
+        self.active_session_id = active_session_id
+
+
+def _is_valid_resume_bytes(filename: str, data: bytes) -> str | None:
+    ext = Path(filename).suffix.lower()
+    if ext not in (".pdf", ".doc", ".docx"):
+        return f"Unsupported resume extension '{ext}'."
+    if not data or len(data) > 10 * 1024 * 1024:
+        return "Resume attachment is empty or exceeds 10 MB."
+    if ext == ".pdf" and not data.startswith(b"%PDF-"):
+        return "Invalid PDF signature."
+    if ext == ".docx" and not data.startswith(b"PK\x03\x04"):
+        return "Invalid DOCX signature."
+    return None
+
+
+class WorkerSessionManager:
+    """Enforces single active Playwright Chromium session lifecycle cleanly."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._active: ActiveBrowserSession | None = None
+
+    def get_active_session_id(self) -> str | None:
+        if self._active is None:
+            return None
+        if datetime.now(UTC) > self._active.expires_at:
+            return None
+        return self._active.session_id
+
+    async def shutdown(self) -> None:
+        async with self._lock:
+            if self._active is not None:
+                await self._active.close()
+                self._active = None
+
+    async def close_session(self, session_id: str) -> bool:
+        async with self._lock:
+            if self._active is None:
+                return False
+            if self._active.session_id != session_id:
+                return False
+            await self._active.close()
+            self._active = None
+            return True
+
+    async def _ensure_open_session(
+        self,
+        *,
+        session_id: str,
+        target_url: str,
+        portal_provider: str,
+        headless: bool | None,
+        navigate_if_needed: bool = True,
+    ) -> ActiveBrowserSession:
+        canonical = validate_portal_url(target_url)
+
+        if self._active is not None:
+            if datetime.now(UTC) > self._active.expires_at:
+                await self._active.close()
+                self._active = None
+            elif self._active.session_id != session_id:
+                raise ActiveApplicationConflictError(self._active.session_id)
+            else:
+                if navigate_if_needed and self._active.page.url == "about:blank":
+                    await self._active.page.goto(
+                        canonical,
+                        wait_until="domcontentloaded",
+                        timeout=worker_settings.WORKER_NAVIGATION_TIMEOUT_MS,
+                    )
+                return self._active
+
+        from playwright.async_api import async_playwright
+
+        use_headless = worker_settings.WORKER_HEADLESS if headless is None else headless
+        pw = await async_playwright().start()
+        browser = None
+        context = None
+        try:
+            browser = await pw.chromium.launch(
+                headless=use_headless,
+                args=["--no-sandbox", "--disable-dev-shm-usage"],
+            )
+            context = await browser.new_context(accept_downloads=False)
+
+            async def _route_guard(route: Any) -> None:
+                req = route.request
+                if req.resource_type in _BLOCKED_RESOURCE_TYPES:
+                    await route.abort("blockedbyclient")
+                    return
+                req_url = req.url.strip()
+                lower = req_url.lower()
+                if lower in ("about:blank",) or lower.startswith(("data:", "blob:")):
+                    await route.continue_()
+                    return
+                parsed = urlparse(req_url)
+                host = (parsed.hostname or "").lower()
+                if not (
+                    worker_settings.WORKER_ALLOW_LOCAL_TEST_URLS
+                    and host in ("127.0.0.1", "localhost")
+                ):
+                    if parsed.scheme.lower() != "https" or is_prohibited_ip(host):
+                        await route.abort("blockedbyclient")
+                        return
+                await route.continue_()
+
+            await context.route("**/*", _route_guard)
+            page = await context.new_page()
+            page.set_default_timeout(worker_settings.WORKER_NAVIGATION_TIMEOUT_MS)
+            await page.goto(
+                canonical,
+                wait_until="domcontentloaded",
+                timeout=worker_settings.WORKER_NAVIGATION_TIMEOUT_MS,
+            )
+            sess = ActiveBrowserSession(
+                session_id=session_id,
+                target_url=canonical,
+                portal_provider=portal_provider,
+                playwright=pw,
+                browser=browser,
+                context=context,
+                page=page,
+                expires_at=datetime.now(UTC)
+                + timedelta(minutes=max(5, worker_settings.WORKER_SESSION_TTL_MINUTES)),
+            )
+            self._active = sess
+            return sess
+        except Exception:
+            if context is not None:
+                await context.close()
+            if browser is not None:
+                await browser.close()
+            await pw.stop()
+            raise
+
+    async def _detect_barrier(self, page: Any) -> tuple[bool, str | None]:
+        try:
+            body_text = (await page.locator("body").inner_text() or "").lower()
+        except Exception:
+            body_text = ""
+        for marker in _CAPTCHA_MARKERS:
+            if marker in body_text:
+                return True, f"Anti-bot or CAPTCHA challenge detected ('{marker}')."
+        try:
+            captcha_cnt = await page.locator(
+                "[class*='g-recaptcha'], [class*='h-captcha'], [class*='cf-turnstile'], "
+                "iframe[src*='recaptcha'], iframe[src*='hcaptcha']"
+            ).count()
+            if captcha_cnt > 0:
+                return True, "Interactive CAPTCHA widget detected on portal page."
+        except Exception:
+            pass
+        for marker in _AUTH_MARKERS:
+            if marker in body_text:
+                return True, f"Employer portal authentication required ('{marker}')."
+        return False, None
+
+    async def inspect(self, req: WorkerInspectRequest) -> WorkerInspectResponse:
+        async with self._lock:
+            try:
+                sess = await self._ensure_open_session(
+                    session_id=req.session_id,
+                    target_url=req.target_url,
+                    portal_provider=req.portal_provider,
+                    headless=req.headless,
+                )
+            except WorkerURLError as exc:
+                raise ValueError(str(exc)) from exc
+
+            try:
+                page = sess.page
+                title = await page.title()
+                blocked, reason = await self._detect_barrier(page)
+                if blocked:
+                    return WorkerInspectResponse(
+                        session_id=req.session_id,
+                        portal_provider=req.portal_provider,
+                        final_url=page.url,
+                        page_title=title,
+                        form_detected=False,
+                        blocked_by_barrier=True,
+                        barrier_reason=reason,
+                        session_kept_open=req.open_interactive,
+                        message=reason or "Portal requires manual user intervention.",
+                    )
+
+                dom_res = await page.evaluate(_DOM_DETECT_SCRIPT, req.portal_provider)
+                raw_fields = dom_res.get("rawFields") or []
+                fields = [
+                    WorkerFieldSchema.model_validate(item)
+                    for item in raw_fields[: worker_settings.WORKER_MAX_INSPECTION_FIELDS]
+                ]
+                form_found = bool(dom_res.get("formFound"))
+                msg = (
+                    f"Inspected {len(fields)} form controls cleanly."
+                    if form_found
+                    else "No application <form> detected on this page."
+                )
+                return WorkerInspectResponse(
+                    session_id=req.session_id,
+                    portal_provider=req.portal_provider,
+                    final_url=page.url,
+                    page_title=title,
+                    form_detected=form_found,
+                    detected_fields=fields,
+                    session_kept_open=req.open_interactive,
+                    message=msg,
+                )
+            finally:
+                if not req.open_interactive and self._active is not None:
+                    await self._active.close()
+                    self._active = None
+
+    async def fill(self, req: WorkerFillRequest) -> WorkerFillResponse:
+        async with self._lock:
+            sess = await self._ensure_open_session(
+                session_id=req.session_id,
+                target_url=req.target_url,
+                portal_provider=req.portal_provider,
+                headless=req.headless,
+            )
+            page = sess.page
+            try:
+                title = await page.title()
+                blocked, reason = await self._detect_barrier(page)
+                if blocked:
+                    return WorkerFillResponse(
+                        session_id=req.session_id,
+                        final_url=page.url,
+                        page_title=title,
+                        form_detected=False,
+                        blocked_by_barrier=True,
+                        barrier_reason=reason,
+                        session_kept_open=req.keep_browser_open,
+                        message=reason or "Blocked by portal security gate.",
+                    )
+
+                results: list[WorkerFieldOutcome] = []
+                filled_count = 0
+                verified_count = 0
+                skipped_count = 0
+                failed_count = 0
+
+                for item in req.fields:
+                    if item.field_type == "file":
+                        continue
+                    if item.value is None or (
+                        isinstance(item.value, str) and not item.value.strip()
+                    ):
+                        skipped_count += 1
+                        results.append(
+                            WorkerFieldOutcome(
+                                field_key=item.field_key,
+                                label=item.label,
+                                field_type=item.field_type,
+                                mapping_source=item.candidate_source,
+                                status="skipped_missing_value",
+                                reason="No verified value supplied.",
+                            )
+                        )
+                        continue
+
+                    loc = await self._resolve_locator(page, item.locator_strategies, item.label)
+                    if loc is None:
+                        failed_count += 1
+                        results.append(
+                            WorkerFieldOutcome(
+                                field_key=item.field_key,
+                                label=item.label,
+                                field_type=item.field_type,
+                                mapping_source=item.candidate_source,
+                                status="failed",
+                                reason="Target control not found on portal page.",
+                            )
+                        )
+                        continue
+
+                    try:
+                        if await loc.is_disabled():
+                            skipped_count += 1
+                            results.append(
+                                WorkerFieldOutcome(
+                                    field_key=item.field_key,
+                                    label=item.label,
+                                    field_type=item.field_type,
+                                    mapping_source=item.candidate_source,
+                                    status="skipped_unsupported",
+                                    reason="Field is disabled.",
+                                )
+                            )
+                            continue
+
+                        val_str = str(item.value)
+                        if item.field_type == "select":
+                            try:
+                                await loc.select_option(label=val_str)
+                            except Exception:
+                                await loc.select_option(value=val_str)
+                            verified_count += 1
+                            filled_count += 1
+                        elif item.field_type == "checkbox":
+                            checked = val_str.lower() in ("true", "1", "yes", "on")
+                            if checked:
+                                await loc.check()
+                            else:
+                                await loc.uncheck()
+                            verified_count += 1
+                            filled_count += 1
+                        elif item.field_type == "radio":
+                            radio_loc = page.locator(
+                                f"input[type='radio'][name='{item.field_key}'][value='{val_str}']"
+                            ).first
+                            if await radio_loc.count() > 0:
+                                await radio_loc.check()
+                            else:
+                                await loc.check()
+                            verified_count += 1
+                            filled_count += 1
+                        else:
+                            if not item.overwrite_existing:
+                                existing = (await loc.input_value() or "").strip()
+                                if existing:
+                                    skipped_count += 1
+                                    results.append(
+                                        WorkerFieldOutcome(
+                                            field_key=item.field_key,
+                                            label=item.label,
+                                            field_type=item.field_type,
+                                            mapping_source=item.candidate_source,
+                                            status="skipped_existing_value",
+                                            reason="Existing value preserved.",
+                                        )
+                                    )
+                                    continue
+                            await loc.fill(val_str)
+                            actual = (await loc.input_value() or "").strip()
+                            filled_count += 1
+                            if actual == val_str.strip():
+                                verified_count += 1
+
+                        results.append(
+                            WorkerFieldOutcome(
+                                field_key=item.field_key,
+                                label=item.label,
+                                field_type=item.field_type,
+                                mapping_source=item.candidate_source,
+                                status="verified" if verified_count else "filled",
+                                verified=True,
+                            )
+                        )
+                    except Exception as exc:
+                        failed_count += 1
+                        results.append(
+                            WorkerFieldOutcome(
+                                field_key=item.field_key,
+                                label=item.label,
+                                field_type=item.field_type,
+                                mapping_source=item.candidate_source,
+                                status="failed",
+                                reason=f"Interaction error ({type(exc).__name__}).",
+                            )
+                        )
+
+                resume_status, resume_reason = await self._attach_resume(sess, page, req.resume)
+
+                return WorkerFillResponse(
+                    session_id=req.session_id,
+                    final_url=page.url,
+                    page_title=title,
+                    form_detected=True,
+                    filled_count=filled_count,
+                    verified_count=verified_count,
+                    skipped_count=skipped_count,
+                    failed_count=failed_count,
+                    resume_status=resume_status,
+                    resume_reason=resume_reason,
+                    field_results=results,
+                    session_kept_open=req.keep_browser_open,
+                    message=(
+                        "Form fields populated on employer portal without submitting. "
+                        "Review the portal page and explicitly click Submit when ready."
+                    ),
+                )
+            finally:
+                if not req.keep_browser_open and self._active is not None:
+                    await self._active.close()
+                    self._active = None
+
+    async def _resolve_locator(
+        self,
+        page: Any,
+        strategies: list[dict[str, Any]],
+        label: str,
+    ) -> Any | None:
+        for strat in strategies:
+            kind = strat.get("strategy")
+            val = str(strat.get("value") or "")
+            if not val:
+                continue
+            try:
+                loc = page.get_by_label(val).first if kind == "label" else page.locator(val).first
+                if await loc.count() > 0:
+                    return loc
+            except Exception:
+                continue
+        if label:
+            try:
+                loc = page.get_by_label(label).first
+                if await loc.count() > 0:
+                    return loc
+            except Exception:
+                pass
+        return None
+
+    async def _attach_resume(
+        self,
+        sess: ActiveBrowserSession,
+        page: Any,
+        resume: WorkerResumeAttachment | None,
+    ) -> tuple[str, str | None]:
+        file_loc = page.locator("input[type='file']").first
+        if await file_loc.count() == 0:
+            return "not_applicable", "No file upload input detected on portal."
+
+        if resume is None:
+            return "skipped_missing", "No resume attachment provided."
+
+        try:
+            raw_bytes = base64.b64decode(resume.content_base64.encode("ascii"), validate=True)
+        except Exception:
+            return "failed", "Invalid base64 resume payload."
+
+        sig_err = _is_valid_resume_bytes(resume.filename, raw_bytes)
+        if sig_err:
+            return "skipped_unsupported", sig_err
+
+        tmp_dir = Path(tempfile.mkdtemp(prefix="careerlens_resume_"))
+        safe_name = Path(resume.filename).name
+        tmp_path = tmp_dir / safe_name
+        try:
+            tmp_path.write_bytes(raw_bytes)
+            target_loc = (
+                await self._resolve_locator(page, resume.locator_strategies, "Resume") or file_loc
+            )
+            await target_loc.set_input_files(str(tmp_path))
+            val = await target_loc.input_value()
+            if safe_name.lower() in (val or "").lower():
+                return "attached_verified", f"Attached {safe_name} cleanly."
+            return "attached", f"Uploaded {safe_name} to portal file control."
+        except Exception as exc:
+            return "failed", f"Resume upload error ({type(exc).__name__})."
+        finally:
+            try:
+                tmp_path.unlink(missing_ok=True)
+                tmp_dir.rmdir()
+            except OSError:
+                sess.temp_dirs.append(tmp_dir)
+
+    async def verify_portal_submission(
+        self,
+        req: WorkerVerifyPortalRequest,
+    ) -> WorkerVerifyPortalResponse:
+        """
+        Inspect live open portal after the user clicks Submit on the employer page.
+        Never clicks Submit; reports evidence truthfully.
+        """
+        async with self._lock:
+            sess = self._active
+            if sess is None or sess.session_id != req.session_id:
+                return WorkerVerifyPortalResponse(
+                    session_id=req.session_id,
+                    verification_status="submission_unknown",
+                    submitted_verified=False,
+                    errors=["No active open browser session found for verification."],
+                    message="Browser session is no longer open; submission could not be verified.",
+                )
+
+            page = sess.page
+            try:
+                if req.wait_seconds > 0:
+                    try:
+                        await page.wait_for_load_state(
+                            "networkidle", timeout=int(req.wait_seconds * 1000)
+                        )
+                    except Exception:
+                        pass
+
+                title = await page.title()
+                current_url = str(page.url or "")
+                blocked, reason = await self._detect_barrier(page)
+                if blocked:
+                    return WorkerVerifyPortalResponse(
+                        session_id=req.session_id,
+                        verification_status="manual_intervention_required",
+                        submitted_verified=False,
+                        current_url=current_url,
+                        page_title=title,
+                        manual_intervention_reason=reason,
+                        message=reason or "Verification blocked by portal barrier.",
+                    )
+
+                body_text = await page.locator("body").inner_text() or ""
+                lower_body = body_text.lower()
+                evidence: list[str] = []
+
+                conf_match = _CONFIRM_REF_RE.search(body_text)
+                conf_ref = conf_match.group(1) if conf_match else None
+
+                if "/confirmation" in current_url.lower() or "/thanks" in current_url.lower():
+                    evidence.append(f"Confirmation URL observed: {current_url}")
+                for sel in (
+                    "#application_confirmation",
+                    ".confirmation",
+                    "[data-qa='confirmation']",
+                ):
+                    try:
+                        if await page.locator(sel).count() > 0:
+                            evidence.append(f"Confirmation DOM element matched: {sel}")
+                            break
+                    except Exception:
+                        pass
+                for marker in _CONFIRMATION_MARKERS:
+                    if marker in lower_body:
+                        evidence.append(f"Confirmation phrase observed: '{marker}'")
+                        break
+
+                if evidence:
+                    await sess.close()
+                    self._active = None
+                    return WorkerVerifyPortalResponse(
+                        session_id=req.session_id,
+                        verification_status="submitted_verified",
+                        submitted_verified=True,
+                        current_url=current_url,
+                        page_title=title,
+                        confirmation_reference=conf_ref,
+                        evidence=evidence,
+                        message="Employer submission confirmation verified from live portal.",
+                        session_closed=True,
+                    )
+
+                val_errors = [m for m in _VALIDATION_MARKERS if m in lower_body]
+                if val_errors:
+                    return WorkerVerifyPortalResponse(
+                        session_id=req.session_id,
+                        verification_status="submission_failed",
+                        submitted_verified=False,
+                        current_url=current_url,
+                        page_title=title,
+                        errors=val_errors,
+                        message="Portal displays validation errors preventing submission.",
+                    )
+
+                # Form still visible cleanly -> user hasn't pressed Submit yet
+                return WorkerVerifyPortalResponse(
+                    session_id=req.session_id,
+                    verification_status="verification_pending",
+                    submitted_verified=False,
+                    current_url=current_url,
+                    page_title=title,
+                    message=(
+                        "Submission confirmation is not yet visible on the portal. "
+                        "Ensure you clicked the employer Submit button, then verify again."
+                    ),
+                )
+            except Exception as exc:
+                return WorkerVerifyPortalResponse(
+                    session_id=req.session_id,
+                    verification_status="submission_unknown",
+                    submitted_verified=False,
+                    errors=[f"Portal inspection error ({type(exc).__name__})."],
+                    message="Unable to read portal confirmation state safely.",
+                )
+
+
+worker_session_manager = WorkerSessionManager()

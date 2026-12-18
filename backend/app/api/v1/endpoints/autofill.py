@@ -40,15 +40,20 @@ from app.schemas.autofill import (
     ReviewSummaryResponse,
     SaveAnswersRequest,
     SavePreparationAnswersRequest,
+    SingleApplicationAnswersRequest,
+    SingleApplicationApplyRequest,
+    SingleApplicationStateResponse,
     SubmissionReadinessResponse,
     SubmissionResultResponse,
     SubmissionVerificationResponse,
     SubmitApplicationRequest,
     SuggestedAnswersResponse,
     UpdateSingleAnswerRequest,
+    VerifyPortalSubmissionRequest,
 )
 from app.services.autofill import (
     AccessRestrictedError,
+    ActiveApplicationConflictError,
     AnswerValidationError,
     AutofillDisabledError,
     AutofillSessionNotFoundError,
@@ -63,6 +68,7 @@ from app.services.autofill import (
     SubmissionConfirmationError,
     SubmissionReadinessError,
     UnsupportedProviderError,
+    apply_single_opportunity_answers,
     build_application_questions_response,
     build_autofill_execution_response,
     build_autofill_preview_response,
@@ -81,8 +87,8 @@ from app.services.autofill import (
     confirm_session_answers,
     evaluate_submission_readiness,
     execute_autofill_session,
-    get_autofill_capabilities,
     get_autofill_session_by_id,
+    get_runtime_capabilities_for_user,
     get_session_questions,
     inspect_autofill_session,
     list_autofill_sessions_for_user,
@@ -90,8 +96,10 @@ from app.services.autofill import (
     prepare_autofill_session,
     save_preparation_answers,
     save_session_answers,
+    start_single_opportunity_application,
     submit_confirmed_application,
     update_single_session_answer,
+    verify_single_opportunity_portal_submission,
 )
 
 router = APIRouter()
@@ -105,8 +113,107 @@ router = APIRouter()
 )
 async def get_capabilities_endpoint(
     current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ) -> AutofillCapabilitiesResponse:
-    return get_autofill_capabilities()
+    return await get_runtime_capabilities_for_user(db, current_user)
+
+
+@router.post(
+    "/apply",
+    response_model=SingleApplicationStateResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Start or resume a single-opportunity external application session",
+)
+async def apply_single_opportunity_endpoint(
+    payload: SingleApplicationApplyRequest,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> SingleApplicationStateResponse:
+    try:
+        return await start_single_opportunity_application(db, current_user, payload)
+    except (CandidateProfileNotFoundError, ResumeNotFoundError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=exc.message,
+        ) from exc
+    except OpportunityUnavailableError as exc:
+        code = (
+            status.HTTP_404_NOT_FOUND
+            if "not found" in exc.message.lower()
+            else status.HTTP_422_UNPROCESSABLE_CONTENT
+        )
+        raise HTTPException(status_code=code, detail=exc.message) from exc
+    except ActiveApplicationConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.message) from exc
+    except (InvalidURLError, ProhibitedDestinationError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message) from exc
+    except BrowserAutomationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=exc.message,
+        ) from exc
+
+
+@router.post(
+    "/{session_id}/apply-answers",
+    response_model=SingleApplicationStateResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Apply user-supplied missing fields or cover letter onto active single application",
+)
+async def apply_single_answers_endpoint(
+    session_id: uuid.UUID,
+    payload: SingleApplicationAnswersRequest,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> SingleApplicationStateResponse:
+    try:
+        return await apply_single_opportunity_answers(db, session_id, current_user, payload)
+    except AutofillSessionNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=exc.message) from exc
+    except AutofillStateError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.message) from exc
+    except AnswerValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.message,
+        ) from exc
+    except BrowserAutomationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=exc.message,
+        ) from exc
+
+
+@router.post(
+    "/{session_id}/verify-portal-submission",
+    response_model=SingleApplicationStateResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Verify employer submission confirmation after user clicks Submit on employer portal",
+)
+async def verify_portal_submission_endpoint(
+    session_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    payload: Annotated[VerifyPortalSubmissionRequest | None, Body()] = None,
+) -> SingleApplicationStateResponse:
+    try:
+        return await verify_single_opportunity_portal_submission(
+            db, session_id, current_user, payload
+        )
+    except AutofillDisabledError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=exc.message,
+        ) from exc
+    except AutofillSessionNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=exc.message) from exc
+    except AutofillStateError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.message) from exc
+    except BrowserAutomationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=exc.message,
+        ) from exc
 
 
 @router.get(
@@ -155,6 +262,11 @@ async def prepare_packet_endpoint(
             ) from exc
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.message,
+        ) from exc
+    except ActiveApplicationConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
             detail=exc.message,
         ) from exc
     except (InvalidURLError, ProhibitedDestinationError) as exc:

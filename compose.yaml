@@ -109,6 +109,23 @@ services:
     networks:
       - careerlens_net
 
+  browser-worker:
+    build:
+      context: ./browser_worker
+      dockerfile: Dockerfile
+    container_name: careerlens-browser-worker
+    profiles: ["worker"]
+    restart: unless-stopped
+    shm_size: "1gb"
+    environment:
+      ENVIRONMENT: ${APP_ENV:-production}
+      WORKER_SHARED_SECRET: ${AUTOFILL_WORKER_SECRET:-}
+      WORKER_HEADLESS: "true"
+    ports:
+      - "127.0.0.1:8100:8100"
+    networks:
+      - careerlens_net
+
 volumes:
   postgres_data:
     name: careerlens_postgres_data

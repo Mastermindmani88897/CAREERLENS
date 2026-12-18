@@ -372,17 +372,33 @@ export function OpportunityDetailPage() {
               </Link>
             )}
 
-            {/* External Apply Button */}
+            {/* Primary Single-Opportunity Apply Button */}
             {opportunity.job_url && isSafeExternalUrl(opportunity.job_url) && (
-              <a
-                href={opportunity.job_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center justify-center rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                Apply on Official Site
-                <ExternalLink className="ml-1.5 h-4 w-4" aria-hidden="true" />
-              </a>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="opportunity-apply-cta"
+                  onClick={() => {
+                    document
+                      .getElementById('application-workflow-panel')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                  }}
+                  className="h-9 text-xs font-semibold shadow-sm"
+                >
+                  <Send className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                  Apply
+                </Button>
+                <a
+                  href={opportunity.job_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center rounded-lg border border-input bg-background px-3 py-2 text-xs font-semibold text-foreground shadow-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  Apply on Official Site
+                  <ExternalLink className="ml-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                </a>
+              </div>
             )}
           </div>
         </div>
@@ -560,13 +576,15 @@ export function OpportunityDetailPage() {
         )}
       </section>
 
-      {/* External Application Autofill Preparation & Preview (Phase 27.3) */}
-      <AutofillPreparationPanel
-        opportunityId={opportunity.id}
-        jobUrl={opportunity.job_url}
-        isAuthenticated={isAuthenticated}
-        onApplicationUpdated={() => void loadTrackedApplication()}
-      />
+      {/* Single-Opportunity External Application Preparation & Worker Panel (Phases 27-36) */}
+      <div id="application-workflow-panel">
+        <AutofillPreparationPanel
+          opportunityId={opportunity.id}
+          jobUrl={opportunity.job_url}
+          isAuthenticated={isAuthenticated}
+          onApplicationUpdated={() => void loadTrackedApplication()}
+        />
+      </div>
 
       {/* Two Column Layout: Description and Skills/Details */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

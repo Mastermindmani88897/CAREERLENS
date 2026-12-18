@@ -65,8 +65,12 @@ class Settings(BaseSettings):
     CONNECTOR_STALE_LOCK_MINUTES: int = 30
     CONNECTOR_DEFAULT_REFRESH_MINUTES: int = 60
 
-    # External Application Autofill (Phase 27)
+    # External Application Autofill (Phase 27 & Phase 36 Isolated Worker)
     AUTOFILL_ENABLED: bool = False
+    AUTOFILL_WORKER_URL: str = ""
+    AUTOFILL_WORKER_SECRET: str = ""
+    AUTOFILL_WORKER_TIMEOUT_SECONDS: int = 35
+    AUTOFILL_ALLOW_DIRECT_CAREER_PAGES: bool = True
     AUTOFILL_SESSION_TIMEOUT_MINUTES: int = 30
     AUTOFILL_BROWSER_HEADLESS: bool = True
     AUTOFILL_NAVIGATION_TIMEOUT_MS: int = 20000

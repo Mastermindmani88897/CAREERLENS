@@ -91,3 +91,20 @@ class SubmissionReadinessError(AutofillError):
 
 class SubmissionConfirmationError(AutofillError):
     """Raised when explicit user confirmation is missing, unacknowledged, stale, or duplicated."""
+
+
+class ActiveApplicationConflictError(AutofillStateError):
+    """Raised when user already has an active external application open for another opportunity."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        active_session_id: str | None = None,
+        active_opportunity_id: str | None = None,
+        active_opportunity_title: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.active_session_id = active_session_id
+        self.active_opportunity_id = active_opportunity_id
+        self.active_opportunity_title = active_opportunity_title

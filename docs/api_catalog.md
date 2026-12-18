@@ -661,3 +661,22 @@ All `/api/v1/autofill/*` endpoints require `Authorization: Bearer <token>`, cand
 - **Endpoint**: `PUT /api/v1/autofill/{session_id}/preparation-answers`
 - **Authentication**: Required (`Bearer <token>`)
 - **Purpose**: Persists candidate-supplied field answers and preparation notes into the `AutofillSession` (`candidate_review` state), re-evaluates remaining missing mandatory fields, and enforces strict ownership and cancellation guards (`404` / `409`).
+
+---
+
+### 2.11. Phase 36 Single-Opportunity Automated Application Endpoints (`/api/v1/autofill`)
+
+#### 74. Start or Resume Single-Opportunity Application Workflow
+- **Endpoint**: `POST /api/v1/autofill/apply`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Enforces one active external application at a time (`409 Conflict` if another non-terminal `AutofillSession` exists for a different opportunity). Opens/inspects the target portal (`greenhouse`, `lever`, or `direct_career`) via the configured standalone Playwright `browser_worker` (or falls back cleanly to guided manual packet preparation on 512 MB hosts), fills verified candidate profile fields & authorized resume without clicking Submit, identifies missing answers, and ensures an independent `saved` `Application` tracking record.
+
+#### 75. Apply Missing Candidate Answers Without Auto-Submitting
+- **Endpoint**: `POST /api/v1/autofill/{session_id}/apply-answers`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Validates and saves candidate-supplied screening/missing field answers (`SingleApplicationAnswersRequest`), forwards verified answers to the standalone browser worker to populate live fields without submitting, resets any stale `verification_pending` / `submission_failed` sub-state back to `pending`, and transitions to `ready_for_review`.
+
+#### 76. Verify Post-Submit Employer Confirmation
+- **Endpoint**: `POST /api/v1/autofill/{session_id}/verify-portal-submission`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: After the user explicitly clicks Submit on the employer portal, inspects the live worker page for reliable employer confirmation evidence. Only `submitted_verified` closes the active lock and transitions the linked `Application` from `saved` to `applied`; `verification_pending`, `submission_failed`, and `submission_unknown` never falsely report `applied`.
