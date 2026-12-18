@@ -47,8 +47,10 @@ from app.models.opportunity import Opportunity
 from app.models.tracking import Match
 from app.services.opportunity_skill_normalizer import (
     extract_skills_from_text,
+    is_non_skill_tag,
     normalize_skill_name,
 )
+from app.services.resume_parser.extractors_info.skills import SKILL_CATALOG
 
 if TYPE_CHECKING:
     from app.models.candidate import CandidateProfile, Experience
@@ -187,13 +189,18 @@ def _candidate_skill_names(profile: CandidateProfile) -> set[str]:
     }
 
 
+_CANONICAL_CATALOG_LOWER: frozenset[str] = frozenset(
+    meta["canonical"].lower() for meta in SKILL_CATALOG.values()
+)
+
+
 def _opportunity_skills(opportunity: Opportunity) -> tuple[set[str], set[str]]:
     """
     Return (required_skills, preferred_skills) from an opportunity.
 
     Pulls from both OpportunitySkill rows and the denormalised ARRAY columns,
-    deduplicating so neither source is double-counted. When neither is explicitly
-    tagged, falls back to deterministic extraction from title/description.
+    filters board metadata noise tags, and falls back to deterministic extraction
+    from title/description whenever no canonical technical skill is tagged.
     """
     required: set[str] = set()
     preferred: set[str] = set()
@@ -201,6 +208,8 @@ def _opportunity_skills(opportunity: Opportunity) -> tuple[set[str], set[str]]:
     # From structured OpportunitySkill rows
     for osk in opportunity.skills:
         name = _normalize_skill(osk.skill_name)
+        if is_non_skill_tag(name):
+            continue
         if osk.is_required:
             required.add(name)
         else:
@@ -208,11 +217,16 @@ def _opportunity_skills(opportunity: Opportunity) -> tuple[set[str], set[str]]:
 
     # From denormalised ARRAY columns (fallback / supplementary)
     for name in opportunity.required_skills or []:
-        required.add(_normalize_skill(name))
+        norm = _normalize_skill(name)
+        if not is_non_skill_tag(norm):
+            required.add(norm)
     for name in opportunity.preferred_skills or []:
-        preferred.add(_normalize_skill(name))
+        norm = _normalize_skill(name)
+        if not is_non_skill_tag(norm):
+            preferred.add(norm)
 
-    if not required and not preferred:
+    has_canonical = any(sk in _CANONICAL_CATALOG_LOWER for sk in (required | preferred))
+    if not has_canonical:
         title_val = getattr(opportunity, "title", None)
         desc_val = getattr(opportunity, "description", None)
         text_parts = [p for p in (title_val, desc_val) if isinstance(p, str) and p.strip()]
@@ -870,20 +884,30 @@ def _build_strengths(
     emp: dict[str, Any],
 ) -> list[str]:
     strengths: list[str] = []
-    if skill["score"] >= 0.80:
+    matched_req_count = len(skill.get("matched_required", []))
+    matched_pref_count = len(skill.get("matched_preferred", []))
+    if skill["score"] >= 0.80 and matched_req_count > 0:
+        strengths.append(f"Strong skill alignment ({matched_req_count} required skills matched)")
+    elif skill["score"] >= 0.80 and matched_pref_count > 0:
         strengths.append(
-            f"Strong skill alignment ({len(skill['matched_required'])} required skills matched)"
+            f"Preferred skill alignment ({matched_pref_count} preferred skills matched)"
         )
-    if exp["score"] >= 0.90 and not exp.get("is_overqualified"):
+    req_min_yrs = exp.get("required_min_years")
+    if (
+        req_min_yrs is not None
+        and req_min_yrs > 0
+        and exp["score"] >= 0.90
+        and not exp.get("is_overqualified")
+    ):
         yrs = exp.get("candidate_total_years", 0)
         strengths.append(f"Experience level well-matched ({yrs:.1f} years)")
-    if edu["meets_requirement"]:
+    if edu["meets_requirement"] and edu.get("required_level") not in ("any", "none"):
         strengths.append(f"Education meets requirement ({edu['required_level']})")
     if loc["score"] >= 0.85:
         strengths.append("Location compatibility confirmed")
-    if wm["score"] >= 0.80:
+    if wm["score"] >= 0.80 and wm.get("opportunity_work_mode") != "any":
         strengths.append(f"Work-mode aligned ({wm['candidate_preferred_work_mode']})")
-    if emp["is_match"]:
+    if emp["is_match"] and emp.get("opportunity_employment_type") != "any":
         strengths.append(f"Employment type match ({emp['candidate_preferred_employment_type']})")
     return strengths
 

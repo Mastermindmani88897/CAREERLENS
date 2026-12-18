@@ -142,6 +142,7 @@ export function RecommendationCard({
     matchSummary?.eligibility_status ?? item.eligibility_status ?? null
   const matchedSkills = item.matched_skills ?? []
   const missingSkills = item.missing_skills ?? []
+  const partiallyMatchingSkills = item.partially_matching_skills ?? []
   const primaryReason = item.match_reasons?.[0] ?? null
 
   return (
@@ -263,7 +264,10 @@ export function RecommendationCard({
         )}
 
         {/* Personalized Skill Match & Gap Summary */}
-        {(matchedSkills.length > 0 || missingSkills.length > 0 || primaryReason) && (
+        {(matchedSkills.length > 0 ||
+          partiallyMatchingSkills.length > 0 ||
+          missingSkills.length > 0 ||
+          primaryReason) && (
           <div className="rounded-lg border border-border/60 bg-muted/30 p-2.5 space-y-1.5 text-[11px]">
             {primaryReason && (
               <p className="font-medium text-foreground">{primaryReason}</p>
@@ -279,6 +283,21 @@ export function RecommendationCard({
                     className="rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 font-medium"
                   >
                     {skill}
+                  </span>
+                ))}
+              </div>
+            )}
+            {partiallyMatchingSkills.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="text-sky-700 dark:text-sky-400 font-semibold">
+                  Related:
+                </span>
+                {partiallyMatchingSkills.slice(0, 2).map((entry) => (
+                  <span
+                    key={`p-${entry}`}
+                    className="rounded bg-sky-500/10 text-sky-700 dark:text-sky-300 px-1.5 py-0.5 font-medium"
+                  >
+                    {entry}
                   </span>
                 ))}
               </div>

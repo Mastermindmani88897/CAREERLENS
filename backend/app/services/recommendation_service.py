@@ -6,6 +6,7 @@ and pgvector cosine distance retrieval across active opportunities.
 
 import logging
 import math
+import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -16,7 +17,13 @@ from sqlalchemy.orm import selectinload
 
 from app.core.cache import cache, make_recommendations_key
 from app.core.config import settings
-from app.models.enums import EmploymentType, OpportunitySource, OpportunityType, WorkMode
+from app.models.enums import (
+    EligibilityStatus,
+    EmploymentType,
+    OpportunitySource,
+    OpportunityType,
+    WorkMode,
+)
 from app.models.opportunity import Opportunity
 from app.schemas.opportunity import OpportunityResponse
 from app.schemas.recommendation import (
@@ -44,6 +51,54 @@ logger = logging.getLogger(__name__)
 
 # One-time cutoff so existing live API opportunities receive skill-weighted 384-d vectors.
 _PHASE31_EMBED_REFRESH_AT = datetime(2026, 12, 16, 15, 25, tzinfo=UTC)
+
+_TITLE_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "at",
+        "for",
+        "in",
+        "m",
+        "f",
+        "d",
+        "of",
+        "on",
+        "or",
+        "the",
+        "to",
+        "with",
+        "remote",
+        "hybrid",
+        "onsite",
+        "senior",
+        "sr",
+        "junior",
+        "jr",
+        "lead",
+        "staff",
+        "principal",
+        "associate",
+        "intern",
+        "internship",
+        "german",
+        "french",
+        "spanish",
+        "english",
+        "speaking",
+        "engineer",
+        "developer",
+        "specialist",
+    }
+)
+
+
+def _domain_tokens(text: str | None) -> set[str]:
+    if not text:
+        return set()
+    tokens = re.findall(r"[a-z0-9][a-z0-9+#.-]*", text.lower())
+    return {t for t in tokens if len(t) >= 2 and t not in _TITLE_STOPWORDS}
 
 
 async def get_semantic_recommendations(
@@ -250,7 +305,7 @@ async def get_semantic_recommendations(
 
     if has_verified_skills:
         # Evaluate top semantic window in Python so verified skills & preferences personalize order
-        pool_limit = min(max(total, page * page_size, 300), 600)
+        pool_limit = min(max(total, page * page_size, 300), 800)
         rows = (await db.execute(base_stmt.limit(pool_limit))).all()
     else:
         # Preserve strict pure vector cosine pagination when candidate has no skills
@@ -262,8 +317,15 @@ async def get_semantic_recommendations(
         for t in (getattr(proj, "technologies", None) or [])
         if t
     }
+    candidate_role_tokens = _domain_tokens(getattr(profile, "headline", None))
+    for exp in profile.experiences or []:
+        candidate_role_tokens |= _domain_tokens(getattr(exp, "title", None))
+    if not candidate_role_tokens:
+        candidate_role_tokens = _domain_tokens(getattr(profile, "summary", None))
 
-    scored_entries: list[tuple[tuple[int, int, float, float], SemanticOpportunityItem]] = []
+    scored_entries: list[
+        tuple[tuple[int, int, int, int, float, float, int, float], SemanticOpportunityItem]
+    ] = []
     for opp, dist in rows:
         # Raw cosine similarity = 1.0 - cosine_distance, bounded strictly within [-1.0, 1.0]
         raw_similarity = round(max(-1.0, min(1.0, 1.0 - float(dist))), 4)
@@ -282,16 +344,51 @@ async def get_semantic_recommendations(
         if shared_proj_techs and not any("project" in r.lower() for r in reasons):
             reasons.append(f"Project experience using {', '.join(shared_proj_techs[:3])}")
 
-        has_opp_skills = bool(opp.skills or opp.required_skills or opp.preferred_skills)
-        effective_score = hybrid["final_score"] - (
-            0.20 if (has_verified_skills and not has_opp_skills) else 0.0
+        opp_title_tokens = _domain_tokens(opp.title)
+        title_overlap_count = len(candidate_role_tokens & opp_title_tokens)
+        if title_overlap_count > 0 and not matched_skills:
+            reasons.append(f"Role domain overlap: {opp.title}")
+
+        if not reasons:
+            if opp.opportunity_type == OpportunityType.CODING_CONTEST:
+                reasons.append("Competitive programming contest; open across languages")
+            else:
+                reasons.append("Matched by profile semantic similarity")
+
+        has_opp_skills = bool(
+            matched_skills
+            or missing_skills
+            or gap.get("matched_preferred_skills")
+            or gap.get("missing_preferred_skills")
+        )
+        has_any_overlap = bool(matched_skills or shared_proj_techs)
+
+        display_score = hybrid["final_score"]
+        if has_verified_skills and not has_opp_skills:
+            # Neutralize zero-requirement 1.0 skill bonus so un-skilled feeds do not inflate above
+            # genuinely skill-matched engineering opportunities.
+            display_score = round(max(0.0, hybrid["final_score"] - 0.15), 4)
+
+        effective_score = display_score
+        if (
+            has_verified_skills
+            and has_opp_skills
+            and not has_any_overlap
+            and not partially_matching
+        ):
+            effective_score = round(max(0.0, display_score - 0.12), 4)
+
+        total_reqs = max(len(matched_skills) + len(missing_skills), 1)
+        precision_ratio = round(len(matched_skills) / total_reqs, 4) if has_opp_skills else 0.0
+        is_eligible_or_partial = (
+            1 if hybrid["eligibility_status"] != EligibilityStatus.REVIEW_REQUIRED else 0
         )
 
         opp_data = OpportunityResponse.model_validate(opp).model_dump()
         item = SemanticOpportunityItem(
             **opp_data,
             semantic_similarity=raw_similarity,
-            match_score=hybrid["final_score"],
+            match_score=display_score,
             eligibility_status=hybrid["eligibility_status"],
             matched_skills=matched_skills,
             missing_skills=missing_skills,
@@ -300,16 +397,44 @@ async def get_semantic_recommendations(
             skill_gap_summary=gap.get("skill_gap_summary"),
         )
         rank_key = (
-            1 if matched_skills else 0,
-            len(gap["matched_required_skills"]),
+            1 if has_any_overlap else 0,
+            len(gap["matched_required_skills"]) + len(shared_proj_techs),
+            1 if partially_matching else 0,
+            1 if title_overlap_count > 0 else 0,
             round(effective_score, 4),
+            precision_ratio,
+            is_eligible_or_partial,
             raw_similarity,
         )
         scored_entries.append((rank_key, item))
 
     if has_verified_skills:
         scored_entries.sort(key=lambda entry: entry[0], reverse=True)
-        items = [entry[1] for entry in scored_entries[offset : offset + page_size]]
+        seen_signatures: set[tuple[str, str, str]] = set()
+        deduped_items: list[SemanticOpportunityItem] = []
+        duplicates_removed = 0
+        for _key, item in scored_entries:
+            opp_type_val = (
+                item.opportunity_type.value
+                if hasattr(item.opportunity_type, "value")
+                else str(item.opportunity_type)
+            )
+            sig = (
+                " ".join(item.title.lower().split()),
+                " ".join(item.company.lower().split()),
+                opp_type_val,
+            )
+            if sig in seen_signatures:
+                duplicates_removed += 1
+                continue
+            seen_signatures.add(sig)
+            deduped_items.append(item)
+
+        if duplicates_removed > 0:
+            total = max(len(deduped_items), total - duplicates_removed)
+            total_pages = math.ceil(total / page_size) if total > 0 else 0
+
+        items = deduped_items[offset : offset + page_size]
     else:
         items = [entry[1] for entry in scored_entries]
 

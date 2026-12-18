@@ -12,6 +12,49 @@ from app.services.resume_parser.extractors_info.skills import (
     SKILL_CATALOG,
 )
 
+# Generic board/feed tags (work modes, employment types, broad departments) that
+# are metadata rather than verifiable candidate skills.
+NON_SKILL_BOARD_TAGS: frozenset[str] = frozenset(
+    {
+        "remote",
+        "onsite",
+        "on-site",
+        "hybrid",
+        "fulltime",
+        "full time",
+        "full-time",
+        "parttime",
+        "part time",
+        "part-time",
+        "contract",
+        "internship",
+        "intern",
+        "freelance",
+        "jobs",
+        "work",
+        "tech",
+        "dev",
+        "programming",
+        "r&d",
+        "exec",
+        "executive",
+        "admin",
+        "non tech",
+        "non-tech",
+        "other",
+        "it jobs",
+        "technical skills",
+    }
+)
+
+
+def is_non_skill_tag(raw_name: str | None) -> bool:
+    """Return True when a tag represents board/job metadata rather than a skill."""
+    if not raw_name:
+        return True
+    cleaned = re.sub(r"\s+", " ", raw_name).strip().lower()
+    return not cleaned or cleaned in NON_SKILL_BOARD_TAGS
+
 
 def _split_raw_skills(skills_input: Sequence[str] | str | None) -> list[str]:
     """Split string or list of skill inputs by commas, semicolons, or pipes."""
@@ -63,6 +106,10 @@ def normalize_skill_name(raw_name: str) -> str:
         "reactjs": "React",
         "next.js": "Next.js",
         "nextjs": "Next.js",
+        "tailwind css": "Tailwind CSS",
+        "tailwindcss": "Tailwind CSS",
+        "sqlalchemy": "SQLAlchemy",
+        "redux": "Redux",
     }
     if key in term_replacements:
         return term_replacements[key]

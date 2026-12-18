@@ -80,6 +80,7 @@ export function RecommendationsPage() {
 
   const recomReqIdRef = React.useRef(0)
   const matchReqIdRef = React.useRef(0)
+  const lastHandledVersionRef = React.useRef(0)
 
   // Evaluated Match Summaries Cache (by opportunity_id)
   const [matchesMap, setMatchesMap] = React.useState<Record<string, MatchSummaryResponse>>({})
@@ -200,13 +201,22 @@ export function RecommendationsPage() {
     }
   }, [activeTab, matchFilters, fetchEvaluatedMatches])
 
-  // Automatically invalidate & refresh recommendations and evaluated matches when profile/resume sync updates
+  const filtersRef = React.useRef(filters)
+  filtersRef.current = filters
+  const matchFiltersRef = React.useRef(matchFilters)
+  matchFiltersRef.current = matchFilters
+
+  // Automatically invalidate & refresh recommendations and evaluated matches ONLY when personalization updates
   React.useEffect(() => {
-    if (personalizationVersion > 0) {
-      void fetchRecommendations(filters)
-      void fetchEvaluatedMatches(matchFilters)
+    if (
+      personalizationVersion > 0 &&
+      personalizationVersion !== lastHandledVersionRef.current
+    ) {
+      lastHandledVersionRef.current = personalizationVersion
+      void fetchRecommendations(filtersRef.current)
+      void fetchEvaluatedMatches(matchFiltersRef.current)
     }
-  }, [personalizationVersion, filters, matchFilters, fetchRecommendations, fetchEvaluatedMatches])
+  }, [personalizationVersion, fetchRecommendations, fetchEvaluatedMatches])
 
   const handleFilterChange = (newFilters: Partial<RecommendationFilterParams>) => {
     setFilters((prev) => ({
