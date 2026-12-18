@@ -64,7 +64,7 @@ jobs:
       - name: Bandit Static Security Scan
         run: |
           cd backend
-          bandit -r app alembic ../browser_worker/app -ll
+          bandit -r app alembic ../browser_worker/app ../browser_worker/polling_agent.py -ll
 
       - name: Initialize pgvector extension and least-privilege application user
         run: |

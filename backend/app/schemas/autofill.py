@@ -751,6 +751,8 @@ class AutofillCapabilitiesResponse(BaseModel):
 
     autofill_enabled: bool
     worker_configured: bool = False
+    polling_worker_online: bool = False
+    worker_mode: str = "manual"
     browser_automation_available: bool
     manual_preparation_available: bool = True
     single_application_only: bool = True
@@ -884,5 +886,8 @@ class SingleApplicationStateResponse(BaseModel):
     confirmation_reference: str | None = None
     verification_evidence: list[str] = Field(default_factory=list)
     guidance_message: str
+    worker_job_id: uuid.UUID | None = None
+    worker_job_status: str | None = None
+    worker_mode: str | None = None
     expires_at: datetime
     updated_at: datetime

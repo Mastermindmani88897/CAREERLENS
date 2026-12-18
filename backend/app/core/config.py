@@ -65,11 +65,14 @@ class Settings(BaseSettings):
     CONNECTOR_STALE_LOCK_MINUTES: int = 30
     CONNECTOR_DEFAULT_REFRESH_MINUTES: int = 60
 
-    # External Application Autofill (Phase 27 & Phase 36 Isolated Worker)
+    # External Application Autofill (Phase 27, 36 Isolated Worker, & 37 Outbound Polling)
     AUTOFILL_ENABLED: bool = False
     AUTOFILL_WORKER_URL: str = ""
     AUTOFILL_WORKER_SECRET: str = ""
     AUTOFILL_WORKER_TIMEOUT_SECONDS: int = 35
+    AUTOFILL_WORKER_POLLING_ENABLED: bool = False
+    AUTOFILL_WORKER_HEARTBEAT_TTL_SECONDS: int = 60
+    AUTOFILL_WORKER_JOB_LEASE_SECONDS: int = 60
     AUTOFILL_ALLOW_DIRECT_CAREER_PAGES: bool = True
     AUTOFILL_SESSION_TIMEOUT_MINUTES: int = 30
     AUTOFILL_BROWSER_HEADLESS: bool = True
@@ -146,6 +149,7 @@ class Settings(BaseSettings):
                     )
                 if parsed_worker.username or parsed_worker.password:
                     raise ValueError("AUTOFILL_WORKER_URL must not contain embedded credentials.")
+            if worker_url or self.AUTOFILL_WORKER_POLLING_ENABLED:
                 worker_secret = (self.AUTOFILL_WORKER_SECRET or "").strip()
                 weak_secrets = {
                     "changeme",
@@ -157,12 +161,12 @@ class Settings(BaseSettings):
                 }
                 if (
                     not worker_secret
-                    or len(worker_secret) < 16
+                    or len(worker_secret) < 32
                     or worker_secret.lower() in weak_secrets
                 ):
                     raise ValueError(
-                        "AUTOFILL_WORKER_SECRET must be a strong secret of at least 16 "
-                        "characters when AUTOFILL_WORKER_URL is configured in production."
+                        "AUTOFILL_WORKER_SECRET must be a strong secret of at least 32 "
+                        "characters when a browser worker is enabled in production."
                     )
         return self
 

@@ -29,6 +29,13 @@ class WorkerSettings(BaseSettings):
     ENVIRONMENT: str = "development"
     LOG_LEVEL: str = "INFO"
 
+    # Optional outbound polling configuration for Render -> Laptop bridge (Phase 37)
+    CAREERLENS_BACKEND_URL: str = ""
+    WORKER_NAME: str = "windows-local-worker"
+    WORKER_POLL_IDLE_SECONDS: float = 10.0
+    WORKER_POLL_ACTIVE_SECONDS: float = 2.0
+    WORKER_LEASE_HEARTBEAT_SECONDS: float = 20.0
+
     # Shared Bearer secret between CareerLens backend and browser worker.
     WORKER_SHARED_SECRET: str = ""
     AUTOFILL_WORKER_SECRET: str = ""
@@ -58,13 +65,33 @@ class WorkerSettings(BaseSettings):
         if self.ENVIRONMENT.strip().lower() in ("production", "prod"):
             secret = self.effective_secret
             lowered = secret.lower()
-            if not secret or len(secret) < 16 or any(m == lowered for m in _WEAK_SECRET_MARKERS):
+            if not secret or len(secret) < 32 or any(m == lowered for m in _WEAK_SECRET_MARKERS):
                 raise ValueError(
                     "WORKER_SHARED_SECRET (or AUTOFILL_WORKER_SECRET) must be a strong secret "
-                    "of at least 16 characters in production."
+                    "of at least 32 characters in production."
                 )
             if self.WORKER_ALLOW_LOCAL_TEST_URLS:
                 raise ValueError("WORKER_ALLOW_LOCAL_TEST_URLS must be False in production.")
+        backend_url = (self.CAREERLENS_BACKEND_URL or "").strip()
+        if backend_url:
+            from urllib.parse import urlparse
+
+            parsed = urlparse(backend_url)
+            host = (parsed.hostname or "").rstrip(".").lower()
+            scheme = (parsed.scheme or "").lower()
+            if parsed.username or parsed.password:
+                raise ValueError("CAREERLENS_BACKEND_URL must not contain embedded credentials.")
+            if scheme != "https":
+                is_local_dev = (
+                    self.ENVIRONMENT.strip().lower() not in ("production", "prod")
+                    and scheme == "http"
+                    and host in ("127.0.0.1", "localhost", "::1")
+                )
+                if not is_local_dev:
+                    raise ValueError(
+                        "CAREERLENS_BACKEND_URL must use HTTPS "
+                        "(HTTP allowed only for localhost dev)."
+                    )
         return self
 
 

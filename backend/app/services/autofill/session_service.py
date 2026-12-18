@@ -20,9 +20,15 @@ from sqlalchemy.orm import selectinload
 from app.core.cache import cache
 from app.core.config import settings
 from app.core.logging import get_logger
-from app.models.autofill import AutofillSession
+from app.models.autofill import AutofillSession, AutofillWorkerJob
 from app.models.candidate import CandidateProfile, Resume
-from app.models.enums import ApplicationStatus, ATSProvider, AutofillSessionStatus
+from app.models.enums import (
+    ApplicationStatus,
+    ATSProvider,
+    AutofillSessionStatus,
+    WorkerJobStatus,
+    WorkerJobType,
+)
 from app.models.opportunity import Opportunity
 from app.models.tracking import Application, ApplicationStatusHistory
 from app.models.user import User
@@ -123,6 +129,13 @@ from app.services.autofill.submission_service import (
     validate_submission_readiness,
 )
 from app.services.autofill.url_validator import validate_external_application_url
+from app.services.autofill.worker_bridge_service import (
+    cancel_active_jobs_for_session,
+    enqueue_worker_job,
+    get_active_session_worker_job,
+    is_polling_worker_online,
+    reclaim_stale_and_expired_jobs,
+)
 from app.services.autofill.worker_client import (
     is_browser_worker_configured,
     read_authorized_resume_base64,
@@ -130,6 +143,13 @@ from app.services.autofill.worker_client import (
     worker_fill_portal,
     worker_inspect_portal,
     worker_verify_portal_submission,
+)
+from app.services.autofill.worker_outcome_helper import (
+    apply_worker_fill_result,
+    apply_worker_inspection_result,
+    apply_worker_verify_result,
+    build_worker_fill_items,
+    record_verified_tracking_for_session,
 )
 
 logger = get_logger("autofill.session")
@@ -330,6 +350,17 @@ async def cancel_autofill_session(
     session.diagnostic_metadata = diag
     session.status = AutofillSessionStatus.CANCELLED.value
     session.updated_at = datetime.now(UTC)
+    await cancel_active_jobs_for_session(db, session=session)
+    if await is_polling_worker_online(db):
+        diag_worker = diag.get("worker") if isinstance(diag.get("worker"), dict) else {}
+        if diag_worker.get("pinned_worker_id"):
+            await enqueue_worker_job(
+                db,
+                session=session,
+                job_type=WorkerJobType.CLOSE_SESSION.value,
+                request_payload={},
+                ttl_seconds=60,
+            )
     await db.commit()
     await db.refresh(session)
     await worker_close_session(str(session.id))
@@ -1689,75 +1720,14 @@ async def record_verified_application_tracking(
     confirmation_reference: str | None,
     confirmation_url: str | None,
 ) -> Application:
-    """
-    Create or upgrade internal Application tracking record strictly after external
-    submission has been verified. Never creates duplicate rows per (candidate, opportunity).
-    """
-    existing = (
-        await db.execute(
-            select(Application).where(
-                Application.candidate_profile_id == session.candidate_profile_id,
-                Application.opportunity_id == session.opportunity_id,
-            )
-        )
-    ).scalar_one_or_none()
-
-    audit_parts = [
-        f"Verified external application via {session.ats_provider}",
-        f"session={session.id}",
-    ]
-    if confirmation_reference:
-        audit_parts.append(f"ref={confirmation_reference}")
-    if confirmation_url:
-        audit_parts.append(f"url={confirmation_url[:200]}")
-    audit_note = " | ".join(audit_parts)
-
-    if existing is None:
-        app_row = Application(
-            candidate_profile_id=session.candidate_profile_id,
-            opportunity_id=session.opportunity_id,
-            status=ApplicationStatus.APPLIED,
-            applied_date=submitted_at.date(),
-            notes=audit_note,
-        )
-        db.add(app_row)
-        await db.flush()
-        db.add(
-            ApplicationStatusHistory(
-                application_id=app_row.id,
-                status=ApplicationStatus.APPLIED,
-                changed_at=datetime.now(UTC),
-                notes=audit_note,
-            )
-        )
-        await cache.invalidate_prefix(f"apps:list:{session.candidate_profile_id}")
-        return app_row
-
-    if existing.status == ApplicationStatus.SAVED:
-        existing.status = ApplicationStatus.APPLIED
-        existing.applied_date = existing.applied_date or submitted_at.date()
-        existing.notes = f"{existing.notes}\n{audit_note}".strip() if existing.notes else audit_note
-        db.add(
-            ApplicationStatusHistory(
-                application_id=existing.id,
-                status=ApplicationStatus.APPLIED,
-                changed_at=datetime.now(UTC),
-                notes=audit_note,
-            )
-        )
-    else:
-        existing.notes = f"{existing.notes}\n{audit_note}".strip() if existing.notes else audit_note
-        db.add(
-            ApplicationStatusHistory(
-                application_id=existing.id,
-                status=existing.status,
-                changed_at=datetime.now(UTC),
-                notes=f"Confirmed external submission recorded: {audit_note}",
-            )
-        )
-
-    await cache.invalidate_prefix(f"apps:list:{session.candidate_profile_id}")
-    return existing
+    """Delegate verified submission tracking cleanly without duplicating logic."""
+    return await record_verified_tracking_for_session(
+        db,
+        session,
+        submitted_at=submitted_at,
+        confirmation_reference=confirmation_reference,
+        confirmation_url=confirmation_url,
+    )
 
 
 async def submit_confirmed_application(
@@ -2028,6 +1998,22 @@ async def get_runtime_capabilities_for_user(
 ) -> AutofillCapabilitiesResponse:
     """Return runtime browser capabilities along with any single active application lock."""
     caps = get_autofill_capabilities()
+    polling_online = await is_polling_worker_online(db)
+    if polling_online and not is_browser_worker_configured():
+        caps.autofill_enabled = True
+        caps.worker_configured = True
+        caps.polling_worker_online = True
+        caps.worker_mode = "polling"
+        caps.browser_automation_available = True
+        caps.reason = (
+            "Local Playwright browser worker is connected via secure outbound polling for "
+            "single-opportunity inspection, filling, and post-submission verification. "
+            "Final Submit stays user-controlled."
+        )
+    elif is_browser_worker_configured():
+        caps.worker_mode = "direct"
+    elif caps.browser_automation_available:
+        caps.worker_mode = "local_playwright"
     now = datetime.now(UTC)
     stmt = (
         select(AutofillSession, Opportunity.title)
@@ -2626,9 +2612,12 @@ def _build_single_application_state(
     opp: Opportunity,
     resume: Resume | None,
     existing_app: Application | None,
+    *,
+    worker_job: AutofillWorkerJob | None = None,
+    caps: AutofillCapabilitiesResponse | None = None,
 ) -> SingleApplicationStateResponse:
     """Build clean single-opportunity workflow view from persisted session state."""
-    caps = get_autofill_capabilities()
+    eff_caps = caps or get_autofill_capabilities()
     diag = session.diagnostic_metadata or {}
     insp = extract_inspection_snapshot(diag)
     exec_snap = extract_execution_snapshot(diag)
@@ -2650,12 +2639,27 @@ def _build_single_application_state(
         unanswered_questions=unanswered_q,
     )
 
+    job_active = worker_job is not None and worker_job.status in (
+        WorkerJobStatus.QUEUED.value,
+        WorkerJobStatus.CLAIMED.value,
+        WorkerJobStatus.RUNNING.value,
+    )
     browser_used = bool(insp.get("form_detected") or exec_snap)
-    manual_required = (not caps.browser_automation_available) or (
+    manual_required = (not eff_caps.browser_automation_available) or (
         session.ats_provider == ATSProvider.UNSUPPORTED.value and not insp.get("form_detected")
     )
 
-    if stage == "submitted_verified":
+    if job_active and worker_job is not None:
+        if worker_job.job_type == WorkerJobType.VERIFY_PORTAL_SUBMISSION.value:
+            guidance = "Checking employer confirmation evidence on your connected browser worker..."
+        elif worker_job.job_type == WorkerJobType.APPLY_ANSWERS.value:
+            guidance = "Applying your supplied answers onto the open employer portal form..."
+        else:
+            guidance = (
+                "Connected browser worker is opening and inspecting the employer portal "
+                "(will stop before Submit for your review)..."
+            )
+    elif stage == "submitted_verified":
         guidance = "Employer submission confirmed and application tracking updated."
     elif stage == "submission_unknown":
         guidance = (
@@ -2679,7 +2683,7 @@ def _build_single_application_state(
             "portal, then click Verify Employer Confirmation."
         )
     else:
-        guidance = caps.reason
+        guidance = eff_caps.reason
 
     detected_schemas = [
         DetectedFormFieldSchema.model_validate(f) for f in (insp.get("detected_fields") or [])
@@ -2713,7 +2717,7 @@ def _build_single_application_state(
         portal_provider=session.ats_provider,
         session_status=session.status,
         workflow_stage=stage,
-        browser_automation_available=caps.browser_automation_available,
+        browser_automation_available=eff_caps.browser_automation_available,
         browser_automation_used=browser_used,
         manual_continue_required=manual_required,
         form_detected=bool(insp.get("form_detected")),
@@ -2731,8 +2735,44 @@ def _build_single_application_state(
         confirmation_reference=sub_snap.get("confirmation_reference"),
         verification_evidence=list(sub_snap.get("evidence") or []),
         guidance_message=guidance,
+        worker_job_id=worker_job.id if worker_job else None,
+        worker_job_status=worker_job.status if worker_job else None,
+        worker_mode=eff_caps.worker_mode,
         expires_at=session.expires_at,
         updated_at=session.updated_at,
+    )
+
+
+async def get_single_application_state(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    user: User,
+) -> SingleApplicationStateResponse:
+    """Return latest single-opportunity state including any outbound worker job progress."""
+    await reclaim_stale_and_expired_jobs(db)
+    session = await get_autofill_session_by_id(db, session_id, user)
+    await db.commit()
+    await db.refresh(session)
+    opp = (
+        await db.execute(select(Opportunity).where(Opportunity.id == session.opportunity_id))
+    ).scalar_one()
+    resume = None
+    if session.resume_id is not None:
+        resume = (
+            await db.execute(select(Resume).where(Resume.id == session.resume_id))
+        ).scalar_one_or_none()
+    existing_app = (
+        await db.execute(
+            select(Application).where(
+                Application.candidate_profile_id == session.candidate_profile_id,
+                Application.opportunity_id == session.opportunity_id,
+            )
+        )
+    ).scalar_one_or_none()
+    caps = await get_runtime_capabilities_for_user(db, user)
+    job = await get_active_session_worker_job(db, session.id)
+    return _build_single_application_state(
+        session, opp, resume, existing_app, worker_job=job, caps=caps
     )
 
 
@@ -2896,7 +2936,8 @@ async def start_single_opportunity_application(
         )
         await cache.invalidate_prefix(f"apps:list:{profile.id}")
 
-    # Run isolated browser worker OR local Playwright when available (NEVER auto-submitting)
+    # Run direct worker OR local Playwright OR enqueue for connected outbound polling worker
+    worker_job: AutofillWorkerJob | None = None
     if is_browser_worker_configured():
         await db.commit()
         await db.refresh(session)
@@ -2915,11 +2956,27 @@ async def start_single_opportunity_application(
             resolve_dns=resolve_dns,
         )
         session.updated_at = datetime.now(UTC)
+    elif await is_polling_worker_online(db):
+        worker_job = await enqueue_worker_job(
+            db,
+            session=session,
+            job_type=WorkerJobType.INSPECT_PORTAL.value,
+            request_payload={
+                "open_interactive": request.open_interactive,
+                "allow_direct_career": allow_direct,
+            },
+        )
+        session.updated_at = datetime.now(UTC)
 
     await db.commit()
     await db.refresh(session)
     await db.refresh(existing_app)
-    return _build_single_application_state(session, opp, resume, existing_app)
+    caps = await get_runtime_capabilities_for_user(db, user)
+    if worker_job is None:
+        worker_job = await get_active_session_worker_job(db, session.id)
+    return _build_single_application_state(
+        session, opp, resume, existing_app, worker_job=worker_job, caps=caps
+    )
 
 
 async def _run_worker_inspect_and_fill(
@@ -2939,66 +2996,11 @@ async def _run_worker_inspect_and_fill(
         portal_provider=session.ats_provider,
         open_interactive=open_interactive,
     )
-    if insp_res.get("blocked_by_barrier"):
-        reason = str(insp_res.get("barrier_reason") or "Portal requires manual action.")
-        diag["inspection"] = {
-            "inspected_at": datetime.now(UTC).isoformat(),
-            "status": "restricted",
-            "form_detected": False,
-            "error_summary": reason,
-        }
-        session.diagnostic_metadata = diag
-        session.status = AutofillSessionStatus.AWAITING_CANDIDATE_ACTION.value
+    blocked, raw_fields, detected_objs, map_res = apply_worker_inspection_result(
+        session, insp_res=insp_res
+    )
+    if blocked:
         return
-
-    raw_fields = list(insp_res.get("detected_fields") or [])
-    detected_objs: list[DetectedFormField] = []
-    for f in raw_fields:
-        strats = f.get("locator_strategies") or []
-        primary_strat = None
-        if strats:
-            first = strats[0]
-            primary_strat = FieldLocatorStrategy(
-                strategy=str(first.get("strategy") or "css"),
-                value=str(first.get("value") or ""),
-                fallback_selectors=[
-                    str(s.get("value") or "") for s in strats[1:] if s.get("value")
-                ],
-            )
-        detected_objs.append(
-            DetectedFormField(
-                field_key=str(f.get("field_key")),
-                field_type=str(f.get("field_type") or "text"),
-                label=str(f.get("label") or f.get("field_key")),
-                accessible_name=str(f.get("accessible_name") or ""),
-                required=bool(f.get("required", False)),
-                name_attr=f.get("name_attr"),
-                id_attr=f.get("id_attr"),
-                autocomplete=f.get("autocomplete"),
-                placeholder=f.get("placeholder"),
-                description=f.get("description"),
-                options=[
-                    FieldOption(value=str(o.get("value", "")), label=str(o.get("label", "")))
-                    for o in (f.get("options") or [])
-                ],
-                accept=f.get("accept"),
-                locator_strategy=primary_strat,
-            )
-        )
-    map_res = map_form_fields_to_candidate(detected_objs, session.normalized_payload or {})
-    mappings_dicts = [m.to_dict() for m in map_res.mappings]
-
-    diag["inspection"] = {
-        "inspected_at": datetime.now(UTC).isoformat(),
-        "status": "completed",
-        "form_detected": bool(insp_res.get("form_detected")),
-        "page_url": insp_res.get("final_url"),
-        "page_title": insp_res.get("page_title"),
-        "detected_fields": [d.to_dict() for d in detected_objs],
-        "field_mappings": mappings_dicts,
-        "missing_required_fields": [m.to_dict() for m in map_res.missing_required_fields],
-        "uncertain_mappings": [u.to_dict() for u in map_res.uncertain_mappings],
-    }
 
     resume_payload: dict[str, Any] | None = None
     if resume is not None:
@@ -3017,7 +3019,8 @@ async def _run_worker_inspect_and_fill(
         except BrowserAutomationError:
             resume_payload = None
 
-    fill_items = _build_worker_fill_items(raw_fields, mappings_dicts, saved_answers)
+    mappings_dicts = [m.to_dict() for m in map_res.mappings]
+    fill_items = build_worker_fill_items(raw_fields, mappings_dicts, saved_answers)
     fill_res = await worker_fill_portal(
         session_id=str(session.id),
         target_url=session.target_url,
@@ -3027,52 +3030,14 @@ async def _run_worker_inspect_and_fill(
         keep_browser_open=open_interactive,
     )
 
-    question_objs = extract_application_questions(
-        detected_objs,
-        map_res.mappings,
-        session.normalized_payload or {},
-        execution_results=list(fill_res.get("field_results") or []),
-    )
-    questions = [q.to_dict() for q in question_objs]
-    # Apply previously saved candidate answers to extracted questions
-    for q in questions:
-        fk = str(q.get("field_key") or "")
-        if fk in saved_answers and saved_answers[fk].strip():
-            q["answer"] = saved_answers[fk].strip()
-            q["answer_source"] = "candidate_provided"
-            q["confirmed"] = True
-
-    review_summary = compute_review_status(questions)
-    diag["review"] = {
-        "reviewed_at": datetime.now(UTC).isoformat(),
-        "questions": questions,
-        "summary": review_summary,
-    }
-    diag["execution"] = {
-        "executed_at": datetime.now(UTC).isoformat(),
-        "total_detected_fields": len(raw_fields),
-        "filled_count": int(fill_res.get("filled_count", 0)),
-        "verified_count": int(fill_res.get("verified_count", 0)),
-        "skipped_count": int(fill_res.get("skipped_count", 0)),
-        "failed_count": int(fill_res.get("failed_count", 0)),
-        "resume_attachment": {
-            "status": str(fill_res.get("resume_status") or "not_applicable"),
-            "resume_id": str(resume.id) if resume else None,
-            "filename": resume.filename if resume else None,
-            "file_type": resume.file_type if resume else None,
-            "reason": fill_res.get("resume_reason"),
-        },
-        "field_results": list(fill_res.get("field_results") or []),
-    }
-    session.diagnostic_metadata = diag
-    has_missing = (
-        len(map_res.missing_required_fields) > 0
-        or int(review_summary.get("unanswered_required_count", 0)) > 0
-    )
-    session.status = (
-        AutofillSessionStatus.AWAITING_CANDIDATE_ACTION.value
-        if has_missing
-        else AutofillSessionStatus.FIELDS_POPULATED.value
+    apply_worker_fill_result(
+        session,
+        resume=resume,
+        raw_fields=raw_fields,
+        detected_objs=detected_objs,
+        map_res=map_res,
+        fill_res=fill_res,
+        saved_answers=saved_answers,
     )
 
 
@@ -3212,11 +3177,12 @@ async def apply_single_opportunity_answers(
             await db.execute(select(Resume).where(Resume.id == session.resume_id))
         ).scalar_one_or_none()
 
-    # Push newly supplied answers into active worker portal tab if configured & inspected
+    # Push newly supplied answers into active worker portal tab (direct OR outbound polling)
+    worker_job: AutofillWorkerJob | None = None
     if is_browser_worker_configured() and insp.get("form_detected"):
         raw_fields = list(insp.get("detected_fields") or [])
         mappings = list(insp.get("field_mappings") or [])
-        fill_items = _build_worker_fill_items(raw_fields, mappings, saved)
+        fill_items = build_worker_fill_items(raw_fields, mappings, saved)
         fill_res = await worker_fill_portal(
             session_id=str(session.id),
             target_url=session.target_url,
@@ -3235,6 +3201,13 @@ async def apply_single_opportunity_answers(
             "resume_attachment": (diag.get("execution") or {}).get("resume_attachment"),
             "field_results": list(fill_res.get("field_results") or []),
         }
+    elif await is_polling_worker_online(db) and insp.get("form_detected"):
+        worker_job = await enqueue_worker_job(
+            db,
+            session=session,
+            job_type=WorkerJobType.APPLY_ANSWERS.value,
+            request_payload={"keep_browser_open": True},
+        )
 
     session.diagnostic_metadata = diag
     review_sum = rev.get("summary") or {}
@@ -3259,7 +3232,12 @@ async def apply_single_opportunity_answers(
             )
         )
     ).scalar_one_or_none()
-    return _build_single_application_state(session, opp, resume, existing_app)
+    caps = await get_runtime_capabilities_for_user(db, user)
+    if worker_job is None:
+        worker_job = await get_active_session_worker_job(db, session.id)
+    return _build_single_application_state(
+        session, opp, resume, existing_app, worker_job=worker_job, caps=caps
+    )
 
 
 async def verify_single_opportunity_portal_submission(
@@ -3276,58 +3254,35 @@ async def verify_single_opportunity_portal_submission(
     if session.status == AutofillSessionStatus.CANCELLED.value:
         raise AutofillStateError("Cancelled session cannot be verified.")
 
-    if not is_browser_worker_configured():
+    direct_worker = is_browser_worker_configured()
+    polling_online = await is_polling_worker_online(db)
+    if not direct_worker and not polling_online:
         raise AutofillDisabledError(
             "Live portal verification requires the standalone browser automation worker."
         )
 
     req = request or VerifyPortalSubmissionRequest()
-    res = await worker_verify_portal_submission(
-        session_id=str(session.id),
-        target_url=session.target_url,
-        portal_provider=session.ats_provider,
-        wait_seconds=req.wait_seconds,
-    )
-    now = datetime.now(UTC)
-    v_status = str(res.get("verification_status") or "submission_unknown")
-    verified = bool(res.get("submitted_verified"))
-
-    diag = dict(session.diagnostic_metadata or {})
-    sub = extract_submission_snapshot_dict(diag)
-    sub["verification_status"] = v_status
-    sub["submitted_verified"] = verified
-    sub["confirmation_reference"] = res.get("confirmation_reference")
-    sub["confirmation_url"] = res.get("current_url")
-    sub["evidence"] = list(res.get("evidence") or [])
-    sub["errors"] = list(res.get("errors") or [])
-    sub["manual_intervention_reason"] = res.get("manual_intervention_reason")
-    sub["message"] = str(res.get("message") or "")
-
-    if verified:
-        sub["submitted_at"] = now.isoformat()
-        tracked = await record_verified_application_tracking(
-            db,
-            session,
-            submitted_at=now,
-            confirmation_reference=res.get("confirmation_reference"),
-            confirmation_url=res.get("current_url"),
+    worker_job: AutofillWorkerJob | None = None
+    if direct_worker:
+        res = await worker_verify_portal_submission(
+            session_id=str(session.id),
+            target_url=session.target_url,
+            portal_provider=session.ats_provider,
+            wait_seconds=req.wait_seconds,
         )
-        sub["application_id"] = str(tracked.id)
-        session.status = AutofillSessionStatus.SUBMITTED_VERIFIED.value
-    elif v_status == "submission_unknown":
-        session.status = AutofillSessionStatus.SUBMISSION_UNCERTAIN.value
-    elif v_status == "submission_failed":
-        session.status = AutofillSessionStatus.FAILED.value
+        await apply_worker_verify_result(db, session, verify_res=res)
+        await db.commit()
     else:
-        # verification_pending or manual_intervention_required
-        session.status = AutofillSessionStatus.AWAITING_CANDIDATE_ACTION.value
+        worker_job = await enqueue_worker_job(
+            db,
+            session=session,
+            job_type=WorkerJobType.VERIFY_PORTAL_SUBMISSION.value,
+            request_payload={"wait_seconds": req.wait_seconds},
+        )
+        session.updated_at = datetime.now(UTC)
+        await db.commit()
 
-    diag["submission"] = sub
-    session.diagnostic_metadata = diag
-    session.updated_at = now
-    await db.commit()
     await db.refresh(session)
-
     opp = (
         await db.execute(select(Opportunity).where(Opportunity.id == session.opportunity_id))
     ).scalar_one()
@@ -3344,4 +3299,9 @@ async def verify_single_opportunity_portal_submission(
             )
         )
     ).scalar_one_or_none()
-    return _build_single_application_state(session, opp, resume, existing_app)
+    caps = await get_runtime_capabilities_for_user(db, user)
+    if worker_job is None:
+        worker_job = await get_active_session_worker_job(db, session.id)
+    return _build_single_application_state(
+        session, opp, resume, existing_app, worker_job=worker_job, caps=caps
+    )

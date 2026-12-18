@@ -11,6 +11,7 @@ from app.api.v1.endpoints import (
     profiles,
     recommendations,
     resumes,
+    worker_bridge,
 )
 
 api_router = APIRouter()
@@ -39,4 +40,9 @@ api_router.include_router(
     autofill.router,
     prefix="/autofill",
     tags=["autofill"],
+)
+api_router.include_router(
+    worker_bridge.router,
+    prefix="/worker-bridge",
+    tags=["worker-bridge"],
 )

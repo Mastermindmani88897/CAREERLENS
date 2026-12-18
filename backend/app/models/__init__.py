@@ -3,7 +3,7 @@ CareerLens ORM models package.
 Exports all approved Phase 4 and Phase 6 core entities and enums.
 """
 
-from app.models.autofill import AutofillSession
+from app.models.autofill import AutofillSession, AutofillWorker, AutofillWorkerJob
 from app.models.candidate import (
     CandidateProfile,
     Certification,
@@ -26,6 +26,9 @@ from app.models.enums import (
     SkillCategory,
     SkillProficiency,
     SkillSource,
+    WorkerJobStatus,
+    WorkerJobType,
+    WorkerStatus,
     WorkMode,
 )
 from app.models.opportunity import Opportunity, OpportunitySkill
@@ -52,6 +55,8 @@ __all__ = [
     "OpportunitySkill",
     "ConnectorSyncStatus",
     "AutofillSession",
+    "AutofillWorker",
+    "AutofillWorkerJob",
     "Match",
     "Application",
     "ApplicationStatusHistory",
@@ -69,4 +74,7 @@ __all__ = [
     "ApplicationStatus",
     "ATSProvider",
     "AutofillSessionStatus",
+    "WorkerStatus",
+    "WorkerJobType",
+    "WorkerJobStatus",
 ]

@@ -90,6 +90,7 @@ from app.services.autofill import (
     get_autofill_session_by_id,
     get_runtime_capabilities_for_user,
     get_session_questions,
+    get_single_application_state,
     inspect_autofill_session,
     list_autofill_sessions_for_user,
     prepare_application_packet,
@@ -152,6 +153,23 @@ async def apply_single_opportunity_endpoint(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=exc.message,
         ) from exc
+
+
+@router.get(
+    "/{session_id}/state",
+    response_model=SingleApplicationStateResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Poll latest single-opportunity workflow and outbound worker job progress",
+)
+async def get_single_state_endpoint(
+    session_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> SingleApplicationStateResponse:
+    try:
+        return await get_single_application_state(db, session_id, current_user)
+    except AutofillSessionNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=exc.message) from exc
 
 
 @router.post(

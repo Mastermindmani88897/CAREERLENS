@@ -512,6 +512,8 @@ export interface ActiveSessionBrief {
 export interface AutofillCapabilitiesResponse {
   autofill_enabled: boolean
   worker_configured?: boolean
+  polling_worker_online?: boolean
+  worker_mode?: string
   browser_automation_available: boolean
   manual_preparation_available: boolean
   single_application_only?: boolean
@@ -587,6 +589,9 @@ export interface SingleApplicationStateResponse {
   confirmation_reference?: string | null
   verification_evidence: string[]
   guidance_message: string
+  worker_job_id?: string | null
+  worker_job_status?: string | null
+  worker_mode?: string | null
   expires_at: string
   updated_at: string
 }

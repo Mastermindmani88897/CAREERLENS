@@ -44,6 +44,7 @@ import {
   cancelAutofillSession,
   executeAutofillSession,
   getAutofillCapabilities,
+  getSingleApplicationState,
   inspectAutofillSession,
   listAutofillSessions,
   prepareApplicationPacket,
@@ -171,6 +172,37 @@ export function AutofillPreparationPanel({
       mounted = false
     }
   }, [isAuthenticated, opportunityId])
+
+  // Poll backend for asynchronous outbound worker job progress while active
+  React.useEffect(() => {
+    const jobStatus = singleAppState?.worker_job_status
+    if (
+      !isAuthenticated ||
+      !singleAppState?.session_id ||
+      (jobStatus !== 'queued' && jobStatus !== 'claimed' && jobStatus !== 'running')
+    ) {
+      return
+    }
+    const timer = window.setInterval(() => {
+      void getSingleApplicationState(singleAppState.session_id)
+        .then((nextState) => {
+          setSingleAppState(nextState)
+          setSingleAnswers((prev) => ({ ...(nextState.saved_answers || {}), ...prev }))
+          if (nextState.workflow_stage === 'submitted_verified') {
+            onApplicationUpdated?.()
+          }
+        })
+        .catch(() => {
+          // Transient poll errors are tolerated cleanly on next interval
+        })
+    }, 1800)
+    return () => window.clearInterval(timer)
+  }, [
+    isAuthenticated,
+    singleAppState?.session_id,
+    singleAppState?.worker_job_status,
+    onApplicationUpdated,
+  ])
 
   if (!jobUrl) {
     return null
@@ -591,7 +623,26 @@ export function AutofillPreparationPanel({
               </div>
             )}
 
-            {/* Capabilities / Render Free Notice */}
+            {/* Capabilities / Worker Availability Notice */}
+            {capabilities &&
+              capabilities.browser_automation_available &&
+              capabilities.polling_worker_online && (
+                <div
+                  role="status"
+                  data-testid="worker-online-notice"
+                  className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-800 dark:text-emerald-300 flex items-start gap-2"
+                >
+                  <CheckCircle2
+                    className="h-4 w-4 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Local Browser Worker Connected ({capabilities.worker_mode || 'polling'}).{' '}
+                    {capabilities.reason}
+                  </span>
+                </div>
+              )}
+
             {capabilities && !capabilities.browser_automation_available && (
               <div
                 role="status"
@@ -775,6 +826,20 @@ export function AutofillPreparationPanel({
                       )}
                     </div>
                     <p className="text-muted-foreground mt-1">{singleAppState.guidance_message}</p>
+                    {(singleAppState.worker_job_status === 'queued' ||
+                      singleAppState.worker_job_status === 'claimed' ||
+                      singleAppState.worker_job_status === 'running') && (
+                      <div
+                        role="status"
+                        data-testid="worker-job-progress-banner"
+                        className="mt-2 inline-flex items-center gap-2 rounded border border-primary/30 bg-background px-2.5 py-1 text-[11px] font-medium text-primary"
+                      >
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        <span>
+                          Worker job status: {singleAppState.worker_job_status} (waiting for local browser worker)
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <a
                     href={singleAppState.target_url}

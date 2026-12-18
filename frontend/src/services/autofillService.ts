@@ -603,3 +603,14 @@ export async function verifyPortalSubmission(
     { wait_seconds: waitSeconds }
   )
 }
+
+export async function getSingleApplicationState(
+  sessionId: string,
+  token?: string
+): Promise<SingleApplicationStateResponse> {
+  return requestAutofillJson<SingleApplicationStateResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/state`,
+    'GET',
+    token
+  )
+}

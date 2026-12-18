@@ -680,3 +680,32 @@ All `/api/v1/autofill/*` endpoints require `Authorization: Bearer <token>`, cand
 - **Endpoint**: `POST /api/v1/autofill/{session_id}/verify-portal-submission`
 - **Authentication**: Required (`Bearer <token>`)
 - **Purpose**: After the user explicitly clicks Submit on the employer portal, inspects the live worker page for reliable employer confirmation evidence. Only `submitted_verified` closes the active lock and transitions the linked `Application` from `saved` to `applied`; `verification_pending`, `submission_failed`, and `submission_unknown` never falsely report `applied`.
+
+#### 77. Poll Single-Opportunity Session State
+- **Endpoint**: `GET /api/v1/autofill/{session_id}/state`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Returns `SingleApplicationStateResponse` with latest session stage, detected fields, answers, execution telemetry, and outbound worker job progress (`worker_job_id`, `worker_job_status`, `worker_mode`), reclaiming any stale verification leases safely.
+
+---
+
+### 2.12. Phase 37 Outbound Worker-Polling Bridge Endpoints (`/api/v1/worker-bridge`)
+
+#### 78. Worker Registration & Presence Heartbeat
+- **Endpoint**: `POST /api/v1/worker-bridge/heartbeat`
+- **Authentication**: Required (`Bearer <AUTOFILL_WORKER_SECRET>`, separate from user JWTs; fails `503` if unconfigured)
+- **Purpose**: Registers or refreshes an outbound laptop browser worker heartbeat (`worker_name`, `status`, `active_session_id`, `capabilities`) and returns `poll_after_seconds`.
+
+#### 79. Atomic Worker Job Claim
+- **Endpoint**: `POST /api/v1/worker-bridge/jobs/claim`
+- **Authentication**: Required (`Bearer <AUTOFILL_WORKER_SECRET>`)
+- **Purpose**: Uses PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED` to atomically claim at most one non-expired queued job under a rotating `lease_token`, enforcing single active application isolation per worker and retrieving authorized resume/fields strictly at claim time. Returns HTTP `200` with `{"job": null}` when no eligible job exists.
+
+#### 80. Renew Active Worker Job Lease
+- **Endpoint**: `POST /api/v1/worker-bridge/jobs/{job_id}/heartbeat`
+- **Authentication**: Required (`Bearer <AUTOFILL_WORKER_SECRET>`)
+- **Purpose**: Extends `lease_expires_at` cleanly while Playwright holds/populates a tab; verifies `lease_token` fencing and returns `should_abort: true` if the user cancelled the session.
+
+#### 81. Deliver Fenced Worker Execution or Verification Outcome
+- **Endpoint**: `POST /api/v1/worker-bridge/jobs/{job_id}/result`
+- **Authentication**: Required (`Bearer <AUTOFILL_WORKER_SECRET>`)
+- **Purpose**: Atomically verifies active `lease_token` + expiry (`409 Conflict` for stale workers), updates `AutofillSession` state, triggers automatic `fill_portal` after `inspect_portal`, and upgrades `Application` to `applied` strictly on verified employer confirmation.

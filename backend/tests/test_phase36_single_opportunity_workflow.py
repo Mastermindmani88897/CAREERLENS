@@ -894,7 +894,7 @@ async def test_phase36_backend_worker_url_security_and_contract_compatibility() 
             JWT_SECRET_KEY="a" * 40,
             DATABASE_URL="postgresql+asyncpg://u:pw@db.example.com/app",
             AUTOFILL_WORKER_URL="http://worker.example.com",
-            AUTOFILL_WORKER_SECRET="s" * 24,
+            AUTOFILL_WORKER_SECRET="s" * 32,
         )
     with pytest.raises(ValueError, match="AUTOFILL_WORKER_SECRET"):
         Settings(

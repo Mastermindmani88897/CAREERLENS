@@ -130,3 +130,33 @@ class AutofillSessionStatus(StrEnum):
     SUBMISSION_UNCERTAIN = "submission_uncertain"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+class WorkerStatus(StrEnum):
+    """Availability state for a registered outbound-polling browser worker."""
+
+    IDLE = "idle"
+    BUSY = "busy"
+    OFFLINE = "offline"
+
+
+class WorkerJobType(StrEnum):
+    """Allowed commands dispatched to an outbound browser worker (no auto-submit)."""
+
+    INSPECT_PORTAL = "inspect_portal"
+    FILL_PORTAL = "fill_portal"
+    APPLY_ANSWERS = "apply_answers"
+    VERIFY_PORTAL_SUBMISSION = "verify_portal_submission"
+    CLOSE_SESSION = "close_session"
+
+
+class WorkerJobStatus(StrEnum):
+    """Lifecycle status for a leased worker job."""
+
+    QUEUED = "queued"
+    CLAIMED = "claimed"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
