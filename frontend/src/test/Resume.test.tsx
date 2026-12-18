@@ -429,12 +429,12 @@ describe('Phase 11 Resume Components and Pipeline', () => {
       renderWithRouter(<ResumePage />)
 
       expect(await screen.findByTestId('uploaded-resumes-card')).toBeInTheDocument()
-      expect(screen.getByText('Uploaded Resumes (2)')).toBeInTheDocument()
+      expect(await screen.findByText('Uploaded Resumes (2)')).toBeInTheDocument()
 
-      fireEvent.click(screen.getByTestId(`resume-item-${secondResume.id}`))
+      fireEvent.click(await screen.findByTestId(`resume-item-${secondResume.id}`))
       expect((await screen.findAllByText('Alex Morgan')).length).toBeGreaterThanOrEqual(1)
 
-      fireEvent.click(screen.getByTestId('resume-page-sync-btn'))
+      fireEvent.click(await screen.findByTestId('resume-page-sync-btn'))
       expect(
         await screen.findByTestId('resume-page-sync-success')
       ).toBeInTheDocument()
