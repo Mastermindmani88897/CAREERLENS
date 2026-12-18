@@ -41,11 +41,17 @@ import {
   AutofillError,
   cancelAutofillSession,
   executeAutofillSession,
+  getAutofillCapabilities,
   inspectAutofillSession,
+  listAutofillSessions,
+  prepareApplicationPacket,
   prepareAutofillSession,
+  savePreparationAnswers,
 } from '@/services/autofillService'
 import type {
+  ApplicationPreparationPacketResponse,
   ApplicationQuestion,
+  AutofillCapabilitiesResponse,
   AutofillExecutionResponse,
   AutofillPreviewResponse,
   AutofillSessionResponse,
@@ -58,6 +64,7 @@ interface AutofillPreparationPanelProps {
   opportunityId: string
   jobUrl: string | null
   isAuthenticated: boolean
+  onApplicationUpdated?: () => void
 }
 
 function formatMappedValue(val: unknown): string {
@@ -94,7 +101,23 @@ export function AutofillPreparationPanel({
   opportunityId,
   jobUrl,
   isAuthenticated,
+  onApplicationUpdated,
 }: AutofillPreparationPanelProps) {
+  const [capabilities, setCapabilities] =
+    React.useState<AutofillCapabilitiesResponse | null>(null)
+  const [packet, setPacket] =
+    React.useState<ApplicationPreparationPacketResponse | null>(null)
+  const [prepAnswers, setPrepAnswers] = React.useState<Record<string, string>>(
+    {}
+  )
+  const [prepNotes, setPrepNotes] = React.useState('')
+  const [packetSaving, setPacketSaving] = React.useState(false)
+  const [packetSavedMsg, setPacketSavedMsg] = React.useState<string | null>(
+    null
+  )
+  const [preparingPacket, setPreparingPacket] = React.useState(false)
+  const [resumableSession, setResumableSession] =
+    React.useState<AutofillSessionResponse | null>(null)
   const [session, setSession] = React.useState<AutofillSessionResponse | null>(
     null
   )
@@ -120,8 +143,106 @@ export function AutofillPreparationPanel({
     'inspect' | 'execute' | null
   >(null)
 
+  React.useEffect(() => {
+    if (!isAuthenticated || !opportunityId) return
+    let mounted = true
+    Promise.all([
+      getAutofillCapabilities().catch(() => null),
+      listAutofillSessions(opportunityId).catch(() => null),
+    ]).then(([caps, sessList]) => {
+      if (!mounted) return
+      if (caps) setCapabilities(caps)
+      if (sessList && sessList.items.length > 0) {
+        setResumableSession(sessList.items[0])
+      }
+    })
+    return () => {
+      mounted = false
+    }
+  }, [isAuthenticated, opportunityId])
+
   if (!jobUrl) {
     return null
+  }
+
+  const handlePreparePacket = async () => {
+    setPreparingPacket(true)
+    setError(null)
+    setPacketSavedMsg(null)
+    try {
+      const result = await prepareApplicationPacket(opportunityId, {
+        saveApplicationDraft: true,
+      })
+      setPacket(result)
+      setPrepAnswers(result.saved_answers || {})
+      setPrepNotes(result.preparation_notes || '')
+      setResumableSession(null)
+      onApplicationUpdated?.()
+    } catch (err: unknown) {
+      const msg =
+        err instanceof AutofillError || err instanceof Error
+          ? err.message
+          : 'Failed to prepare application packet.'
+      setError(msg)
+    } finally {
+      setPreparingPacket(false)
+    }
+  }
+
+  const handleSavePreparationAnswers = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!packet) return
+    setPacketSaving(true)
+    setError(null)
+    setPacketSavedMsg(null)
+    try {
+      const updated = await savePreparationAnswers(
+        packet.session_id,
+        prepAnswers,
+        prepNotes
+      )
+      setPacket(updated)
+      setPrepAnswers(updated.saved_answers || {})
+      setPrepNotes(updated.preparation_notes || '')
+      setPacketSavedMsg(
+        'Prepared answers saved as a draft (application not submitted).'
+      )
+    } catch (err: unknown) {
+      const msg =
+        err instanceof AutofillError || err instanceof Error
+          ? err.message
+          : 'Failed to save preparation answers.'
+      setError(msg)
+    } finally {
+      setPacketSaving(false)
+    }
+  }
+
+  const handleResumeSession = () => {
+    if (!resumableSession) return
+    setSession(resumableSession)
+    if (resumableSession.preview && resumableSession.detected_fields) {
+      setPreview({
+        session_id: resumableSession.id,
+        opportunity_id: resumableSession.opportunity_id,
+        ats_provider: resumableSession.ats_provider,
+        target_url: resumableSession.target_url,
+        page_title: resumableSession.page_title,
+        status: resumableSession.status,
+        form_detected: Boolean(resumableSession.form_detected),
+        inspected_at: resumableSession.inspected_at,
+        detected_fields: resumableSession.detected_fields,
+        field_mappings: resumableSession.field_mappings || [],
+        uncertain_mappings: resumableSession.uncertain_mappings || [],
+        missing_required_fields: resumableSession.missing_required_fields || [],
+        summary: resumableSession.preview,
+        notes: [],
+        expires_at: resumableSession.expires_at,
+      })
+    }
+    setReviewQuestions(resumableSession.questions)
+    setReviewSummary(resumableSession.review_summary ?? null)
+    setResumableSession(null)
   }
 
   const handlePrepare = async () => {
@@ -371,36 +492,286 @@ export function AutofillPreparationPanel({
               </div>
             )}
 
+            {/* Capabilities / Render Free Notice */}
+            {capabilities && !capabilities.browser_automation_available && (
+              <div
+                role="status"
+                data-testid="autofill-capabilities-notice"
+                className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2"
+              >
+                <AlertTriangle
+                  className="h-4 w-4 shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+                <span>{capabilities.reason}</span>
+              </div>
+            )}
+
             {/* Action Bar */}
             {(!session || session.status === 'cancelled') && (
               <div className="flex flex-wrap items-center gap-3">
                 <Button
                   type="button"
                   size="sm"
-                  onClick={() => void handlePrepare()}
-                  disabled={preparing}
-                  data-testid="prepare-autofill-btn"
+                  variant={
+                    capabilities && !capabilities.browser_automation_available
+                      ? 'default'
+                      : 'secondary'
+                  }
+                  onClick={() => void handlePreparePacket()}
+                  disabled={preparingPacket}
+                  data-testid="prepare-application-packet-btn"
                 >
-                  {preparing ? (
+                  {preparingPacket ? (
                     <>
                       <Loader2
                         className="mr-2 h-4 w-4 animate-spin"
                         aria-hidden="true"
                       />
-                      Preparing Session...
+                      Preparing Application...
                     </>
                   ) : (
                     <>
-                      <ClipboardList
+                      <FileCheck2
                         className="mr-2 h-4 w-4"
                         aria-hidden="true"
                       />
-                      {session?.status === 'cancelled'
-                        ? 'Prepare New Session'
-                        : 'Prepare Autofill Session'}
+                      {packet
+                        ? 'Refresh Prepared Application'
+                        : 'Prepare Application Packet'}
                     </>
                   )}
                 </Button>
+
+                {(capabilities === null ||
+                  capabilities.browser_automation_available) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => void handlePrepare()}
+                    disabled={preparing}
+                    data-testid="prepare-autofill-btn"
+                  >
+                    {preparing ? (
+                      <>
+                        <Loader2
+                          className="mr-2 h-4 w-4 animate-spin"
+                          aria-hidden="true"
+                        />
+                        Preparing Session...
+                      </>
+                    ) : (
+                      <>
+                        <ClipboardList
+                          className="mr-2 h-4 w-4"
+                          aria-hidden="true"
+                        />
+                        {session?.status === 'cancelled'
+                          ? 'Prepare New Session'
+                          : 'Prepare Autofill Session'}
+                      </>
+                    )}
+                  </Button>
+                )}
+
+                {resumableSession && !packet && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      if (capabilities?.browser_automation_available) {
+                        handleResumeSession()
+                      } else {
+                        void handlePreparePacket()
+                      }
+                    }}
+                    data-testid="resume-unfinished-btn"
+                  >
+                    Resume Unfinished Preparation
+                  </Button>
+                )}
+              </div>
+            )}
+
+            {/* Guided Browser-Free Application Preparation Packet */}
+            {packet && (!session || session.status === 'cancelled') && (
+              <div
+                data-testid="application-packet-card"
+                className="rounded-lg border border-border bg-muted/20 p-4 space-y-4 text-xs"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-border/60 pb-3">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-sm text-foreground">
+                        Prepared Application Draft
+                      </span>
+                      <Badge variant="outline" className="text-[10px]">
+                        Draft Saved — Not Submitted
+                      </Badge>
+                      {packet.linked_application_status && (
+                        <Badge variant="secondary" className="capitalize text-[10px]">
+                          Tracking: {packet.linked_application_status}
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-muted-foreground mt-1">
+                      {packet.guidance_message}
+                    </p>
+                  </div>
+                  {packet.target_url && (
+                    <a
+                      href={packet.target_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 shrink-0"
+                    >
+                      Continue Manually on Employer Site
+                    </a>
+                  )}
+                </div>
+
+                {/* Verified Candidate Fields Summary */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {[
+                    [
+                      'Full Name',
+                      (packet.normalized_payload?.contact as Record<string, unknown> | undefined)
+                        ?.full_name,
+                    ],
+                    [
+                      'Email',
+                      (packet.normalized_payload?.contact as Record<string, unknown> | undefined)
+                        ?.email,
+                    ],
+                    [
+                      'Phone',
+                      (packet.normalized_payload?.contact as Record<string, unknown> | undefined)
+                        ?.phone,
+                    ],
+                    [
+                      'Location',
+                      (packet.normalized_payload?.contact as Record<string, unknown> | undefined)
+                        ?.location_full,
+                    ],
+                    ['Resume', packet.resume_filename],
+                  ].map(([label, val]) => (
+                    <div
+                      key={String(label)}
+                      className="rounded border border-border/60 bg-background p-2 flex justify-between gap-2"
+                    >
+                      <span className="text-muted-foreground">{String(label)}</span>
+                      <span className="font-medium text-foreground truncate">
+                        {val ? String(val) : 'Missing'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Missing Mandatory Information & Editable Notes */}
+                <form
+                  onSubmit={(e) => void handleSavePreparationAnswers(e)}
+                  className="space-y-3 border-t border-border/60 pt-3"
+                >
+                  {packet.missing_mandatory_fields.length > 0 && (
+                    <div
+                      data-testid="packet-missing-fields"
+                      className="rounded border border-amber-500/30 bg-amber-500/10 p-3 space-y-2"
+                    >
+                      <p className="font-semibold text-amber-800 dark:text-amber-300">
+                        Missing Mandatory Information ({packet.missing_mandatory_fields.length})
+                      </p>
+                      {packet.missing_mandatory_fields.map((gap) => (
+                        <div key={gap.field_key} className="space-y-1">
+                          <label
+                            htmlFor={`prep-${gap.field_key}`}
+                            className="block font-medium text-foreground"
+                          >
+                            {gap.label}
+                          </label>
+                          <p className="text-[11px] text-muted-foreground">
+                            {gap.hint}
+                          </p>
+                          {gap.field_key !== 'resume' && (
+                            <input
+                              id={`prep-${gap.field_key}`}
+                              type="text"
+                              value={prepAnswers[gap.field_key] || ''}
+                              onChange={(e) =>
+                                setPrepAnswers((prev) => ({
+                                  ...prev,
+                                  [gap.field_key]: e.target.value,
+                                }))
+                              }
+                              placeholder={`Enter ${gap.label}`}
+                              className="w-full rounded border border-input bg-background px-2.5 py-1.5 text-xs"
+                            />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="prep-work-auth"
+                      className="block font-medium text-foreground"
+                    >
+                      Work Authorization / Availability Answer (Optional Draft)
+                    </label>
+                    <input
+                      id="prep-work-auth"
+                      type="text"
+                      value={prepAnswers['custom.work_authorization'] || ''}
+                      onChange={(e) =>
+                        setPrepAnswers((prev) => ({
+                          ...prev,
+                          'custom.work_authorization': e.target.value,
+                        }))
+                      }
+                      placeholder="e.g. Authorized to work; 2 weeks notice"
+                      className="w-full rounded border border-input bg-background px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="prep-notes"
+                      className="block font-medium text-foreground"
+                    >
+                      Preparation Notes
+                    </label>
+                    <textarea
+                      id="prep-notes"
+                      rows={2}
+                      value={prepNotes}
+                      onChange={(e) => setPrepNotes(e.target.value)}
+                      placeholder="Notes or links to include when applying manually..."
+                      className="w-full rounded border border-input bg-background px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+
+                  {packetSavedMsg && (
+                    <p
+                      role="status"
+                      data-testid="packet-saved-status"
+                      className="text-emerald-700 dark:text-emerald-400 font-medium"
+                    >
+                      {packetSavedMsg}
+                    </p>
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={packetSaving}
+                      data-testid="save-prep-answers-btn"
+                    >
+                      {packetSaving ? 'Saving Draft...' : 'Save Prepared Answers'}
+                    </Button>
+                  </div>
+                </form>
               </div>
             )}
 
@@ -1019,6 +1390,9 @@ export function AutofillPreparationPanel({
                                 }
                               : prev
                           )
+                          if (nextStatus === 'submitted_verified') {
+                            onApplicationUpdated?.()
+                          }
                         }}
                       />
                     )}

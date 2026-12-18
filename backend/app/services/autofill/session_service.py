@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from importlib.util import find_spec
 from typing import Any
 
 from sqlalchemy import select
@@ -26,12 +27,17 @@ from app.models.opportunity import Opportunity
 from app.models.tracking import Application, ApplicationStatusHistory
 from app.models.user import User
 from app.schemas.autofill import (
+    ApplicationPreparationPacketResponse,
+    ApplicationPreparePacketRequest,
     ApplicationQuestionSchema,
     ApplicationQuestionsResponse,
+    AutofillCapabilitiesResponse,
     AutofillExecutionResponse,
     AutofillPrepareRequest,
     AutofillPreviewResponse,
     AutofillPreviewSummarySchema,
+    AutofillSessionListResponse,
+    AutofillSessionResponse,
     CandidateSubmissionSummarySchema,
     ConfirmAnswersRequest,
     ConfirmSubmissionRequest,
@@ -47,12 +53,14 @@ from app.schemas.autofill import (
     FinalReviewResponse,
     MissingFieldItemSchema,
     MissingFieldsResponse,
+    PreparationMissingFieldSchema,
     ReadinessCheckItemSchema,
     RequiredFieldStatusItemSchema,
     ResumeAttachmentResultSchema,
     ReviewSummaryResponse,
     ReviewSummarySchema,
     SaveAnswersRequest,
+    SavePreparationAnswersRequest,
     SubmissionConfirmationStateSchema,
     SubmissionReadinessResponse,
     SubmissionResultResponse,
@@ -1701,6 +1709,7 @@ async def record_verified_application_tracking(
             ApplicationStatusHistory(
                 application_id=app_row.id,
                 status=ApplicationStatus.APPLIED,
+                changed_at=datetime.now(UTC),
                 notes=audit_note,
             )
         )
@@ -1715,6 +1724,7 @@ async def record_verified_application_tracking(
             ApplicationStatusHistory(
                 application_id=existing.id,
                 status=ApplicationStatus.APPLIED,
+                changed_at=datetime.now(UTC),
                 notes=audit_note,
             )
         )
@@ -1724,6 +1734,7 @@ async def record_verified_application_tracking(
             ApplicationStatusHistory(
                 application_id=existing.id,
                 status=existing.status,
+                changed_at=datetime.now(UTC),
                 notes=f"Confirmed external submission recorded: {audit_note}",
             )
         )
@@ -1945,3 +1956,442 @@ def build_submission_verification_response(
         manual_intervention_reason=res.manual_intervention_reason,
         retry_allowed=res.retry_allowed,
     )
+
+
+def get_autofill_capabilities() -> AutofillCapabilitiesResponse:
+    """Report actual runtime availability of browser automation without launching Chromium."""
+    playwright_installed = find_spec("playwright") is not None
+    autofill_enabled = bool(settings.AUTOFILL_ENABLED)
+    browser_available = autofill_enabled and playwright_installed
+
+    if not autofill_enabled:
+        reason = (
+            "Automated headless browser inspection and form submission are disabled in this "
+            "deployment (512 MB memory limit). You can prepare your application packet, review "
+            "missing fields, save draft answers, and continue manually on the employer's site."
+        )
+    elif not playwright_installed:
+        reason = (
+            "Playwright browser automation is not installed in this environment. Guided manual "
+            "application preparation remains available."
+        )
+    else:
+        reason = (
+            "Headless ATS inspection and assisted autofill are available for supported "
+            "Greenhouse and Lever links (explicit user confirmation still required)."
+        )
+
+    return AutofillCapabilitiesResponse(
+        autofill_enabled=autofill_enabled,
+        browser_automation_available=browser_available,
+        manual_preparation_available=True,
+        supported_ats_providers=[ATSProvider.GREENHOUSE.value, ATSProvider.LEVER.value],
+        allowed_ats_domains=list(settings.AUTOFILL_ALLOWED_ATS_DOMAINS),
+        reason=reason,
+    )
+
+
+async def list_autofill_sessions_for_user(
+    db: AsyncSession,
+    user: User,
+    *,
+    opportunity_id: uuid.UUID | None = None,
+    include_terminal: bool = False,
+) -> AutofillSessionListResponse:
+    """List preparation/autofill sessions owned strictly by the authenticated user."""
+    now = datetime.now(UTC)
+    stmt = (
+        select(AutofillSession)
+        .join(CandidateProfile, AutofillSession.candidate_profile_id == CandidateProfile.id)
+        .where(CandidateProfile.user_id == user.id)
+    )
+    if opportunity_id is not None:
+        stmt = stmt.where(AutofillSession.opportunity_id == opportunity_id)
+    if not include_terminal:
+        stmt = stmt.where(
+            AutofillSession.status.notin_(
+                [
+                    AutofillSessionStatus.CANCELLED.value,
+                    AutofillSessionStatus.SUBMITTED_VERIFIED.value,
+                ]
+            ),
+            AutofillSession.expires_at > now,
+        )
+    stmt = stmt.order_by(AutofillSession.updated_at.desc()).limit(25)
+    rows = list((await db.execute(stmt)).scalars().all())
+    return AutofillSessionListResponse(
+        items=[AutofillSessionResponse.model_validate(s) for s in rows],
+        total=len(rows),
+    )
+
+
+def _compute_mandatory_preparation_gaps(
+    norm_payload: dict[str, Any],
+    saved_answers: dict[str, str],
+) -> list[PreparationMissingFieldSchema]:
+    """Identify missing mandatory candidate fields without fabricating values."""
+    contact = norm_payload.get("contact") if isinstance(norm_payload.get("contact"), dict) else {}
+    resume_meta = norm_payload.get("resume")
+    gaps: list[PreparationMissingFieldSchema] = []
+
+    checks = [
+        (
+            "contact.full_name",
+            "Full Name",
+            "contact",
+            bool(str(contact.get("full_name") or "").strip()),
+            "Add your full name in Candidate Profile or provide it below.",
+        ),
+        (
+            "contact.email",
+            "Email Address",
+            "contact",
+            bool(str(contact.get("email") or "").strip()),
+            "Confirm the email address to include on your application.",
+        ),
+        (
+            "contact.phone",
+            "Phone Number",
+            "contact",
+            bool(str(contact.get("phone") or "").strip()),
+            "Add your phone number in Profile or provide it in missing info below.",
+        ),
+        (
+            "resume",
+            "Resume Document",
+            "resume",
+            resume_meta is not None,
+            "Upload and activate a PDF/DOCX/TXT resume on the Resume page before applying.",
+        ),
+    ]
+    for key, label, category, present, hint in checks:
+        if not present and not str(saved_answers.get(key) or "").strip():
+            gaps.append(
+                PreparationMissingFieldSchema(
+                    field_key=key,
+                    label=label,
+                    category=category,
+                    required=True,
+                    hint=hint,
+                )
+            )
+    return gaps
+
+
+def _build_preparation_packet_response(
+    session: AutofillSession,
+    opp: Opportunity,
+    resume: Resume | None,
+    existing_app: Application | None,
+) -> ApplicationPreparationPacketResponse:
+    caps = get_autofill_capabilities()
+    diag = session.diagnostic_metadata or {}
+    prep = diag.get("preparation") if isinstance(diag.get("preparation"), dict) else {}
+    saved_answers = (
+        {str(k): str(v) for k, v in prep.get("saved_answers", {}).items() if v is not None}
+        if isinstance(prep.get("saved_answers"), dict)
+        else {}
+    )
+    prep_notes = prep.get("notes") if isinstance(prep.get("notes"), str) else None
+    ats_supported = session.ats_provider in (
+        ATSProvider.GREENHOUSE.value,
+        ATSProvider.LEVER.value,
+    )
+    manual_required = (not caps.browser_automation_available) or (not ats_supported)
+    if not caps.browser_automation_available:
+        guidance = (
+            "Browser automation is disabled in this deployment (512 MB limit). Your profile, "
+            "resume, and saved answers are prepared below as a draft—open the official site to "
+            "submit manually, then mark Applied."
+        )
+    elif not ats_supported:
+        guidance = (
+            f"External host ({session.ats_provider}) uses manual submission. Use the prepared "
+            "fields and answers below when completing the employer's official application form."
+        )
+    else:
+        guidance = (
+            "Application packet is ready. You may inspect and autofill supported ATS form fields, "
+            "then review and explicitly confirm before submitting."
+        )
+
+    gaps = _compute_mandatory_preparation_gaps(session.normalized_payload or {}, saved_answers)
+    return ApplicationPreparationPacketResponse(
+        session_id=session.id,
+        opportunity_id=opp.id,
+        opportunity_title=opp.title,
+        opportunity_company=opp.company,
+        status=session.status,
+        ats_provider=session.ats_provider,
+        ats_supported=ats_supported,
+        browser_automation_available=caps.browser_automation_available,
+        manual_continue_required=manual_required,
+        guidance_message=guidance,
+        target_url=session.target_url,
+        normalized_payload=session.normalized_payload or {},
+        missing_fields=list(session.missing_fields or []),
+        missing_mandatory_fields=gaps,
+        saved_answers=saved_answers,
+        preparation_notes=prep_notes,
+        resume_id=resume.id if resume else session.resume_id,
+        resume_filename=resume.filename if resume else None,
+        linked_application_id=existing_app.id if existing_app else None,
+        linked_application_status=existing_app.status.value if existing_app else None,
+        expires_at=session.expires_at,
+        created_at=session.created_at,
+        updated_at=session.updated_at,
+    )
+
+
+async def prepare_application_packet(
+    db: AsyncSession,
+    user: User,
+    request: ApplicationPreparePacketRequest,
+    *,
+    resolve_dns: bool = False,
+) -> ApplicationPreparationPacketResponse:
+    """
+    Browser-free application preparation workflow usable on 512 MB production hosts
+    and across all public job boards. Never launches Chromium and never marks APPLIED.
+    """
+    profile_stmt = (
+        select(CandidateProfile)
+        .where(CandidateProfile.user_id == user.id)
+        .options(
+            selectinload(CandidateProfile.user),
+            selectinload(CandidateProfile.skills),
+            selectinload(CandidateProfile.educations),
+            selectinload(CandidateProfile.experiences),
+            selectinload(CandidateProfile.projects),
+        )
+    )
+    profile = (await db.execute(profile_stmt)).scalar_one_or_none()
+    if profile is None:
+        raise CandidateProfileNotFoundError(
+            "Candidate profile not found. Please initialize your candidate profile "
+            "before preparing an application."
+        )
+
+    opp = (
+        await db.execute(select(Opportunity).where(Opportunity.id == request.opportunity_id))
+    ).scalar_one_or_none()
+    if opp is None:
+        raise OpportunityUnavailableError(f"Opportunity '{request.opportunity_id}' not found.")
+    if not opp.is_active:
+        raise OpportunityUnavailableError(
+            f"Opportunity '{opp.title}' is inactive and cannot be applied to."
+        )
+
+    canonical_url = ""
+    verified_ips: list[str] = []
+    if opp.job_url and opp.job_url.strip():
+        canonical_url, verified_ips = validate_external_application_url(
+            opp.job_url,
+            resolve_dns=resolve_dns,
+            require_allowlisted_domain=False,
+            allow_http=True,
+        )
+
+    detection = detect_ats_provider(canonical_url) if canonical_url else None
+    provider_val = detection.provider.value if detection else ATSProvider.UNSUPPORTED.value
+
+    resume: Resume | None = None
+    if request.resume_id is not None:
+        resume = (
+            await db.execute(
+                select(Resume).where(
+                    Resume.id == request.resume_id,
+                    Resume.candidate_profile_id == profile.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if resume is None:
+            raise ResumeNotFoundError(
+                f"Resume '{request.resume_id}' not found or does not belong to your profile."
+            )
+    else:
+        resume = (
+            await db.execute(
+                select(Resume)
+                .where(Resume.candidate_profile_id == profile.id, Resume.is_active.is_(True))
+                .order_by(Resume.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+    norm_payload, missing_fields = build_normalized_autofill_payload(profile, resume)
+    cleaned_custom = {
+        str(k).strip(): str(v).strip()
+        for k, v in (request.custom_answers or {}).items()
+        if str(k).strip() and str(v).strip()
+    }
+
+    now = datetime.now(UTC)
+    timeout_minutes = max(5, settings.AUTOFILL_SESSION_TIMEOUT_MINUTES)
+    expires_at = now + timedelta(minutes=timeout_minutes)
+
+    existing_session = (
+        await db.execute(
+            select(AutofillSession)
+            .where(
+                AutofillSession.candidate_profile_id == profile.id,
+                AutofillSession.opportunity_id == opp.id,
+                AutofillSession.status.notin_(
+                    [
+                        AutofillSessionStatus.CANCELLED.value,
+                        AutofillSessionStatus.SUBMITTED_VERIFIED.value,
+                        AutofillSessionStatus.SUBMISSION_UNCERTAIN.value,
+                    ]
+                ),
+                AutofillSession.expires_at > now,
+            )
+            .order_by(AutofillSession.updated_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    if existing_session is not None:
+        diag = dict(existing_session.diagnostic_metadata or {})
+        prep = dict(diag.get("preparation") or {})
+        saved_answers = dict(prep.get("saved_answers") or {})
+        saved_answers.update(cleaned_custom)
+        prep["saved_answers"] = saved_answers
+        prep["updated_at"] = now.isoformat()
+        diag["preparation"] = prep
+        if verified_ips:
+            diag["verified_ips"] = verified_ips
+        existing_session.normalized_payload = norm_payload
+        existing_session.missing_fields = missing_fields
+        existing_session.resume_id = resume.id if resume else None
+        existing_session.target_url = canonical_url
+        existing_session.ats_provider = provider_val
+        existing_session.diagnostic_metadata = diag
+        existing_session.expires_at = expires_at
+        existing_session.updated_at = now
+        session = existing_session
+    else:
+        diag = {
+            "verified_ips": verified_ips,
+            "preparation": {
+                "saved_answers": cleaned_custom,
+                "notes": None,
+                "updated_at": now.isoformat(),
+            },
+        }
+        session = AutofillSession(
+            candidate_profile_id=profile.id,
+            opportunity_id=opp.id,
+            resume_id=resume.id if resume else None,
+            ats_provider=provider_val,
+            target_url=canonical_url,
+            status=AutofillSessionStatus.DATA_MAPPED.value,
+            normalized_payload=norm_payload,
+            missing_fields=missing_fields,
+            diagnostic_metadata=diag,
+            expires_at=expires_at,
+        )
+        db.add(session)
+
+    # Optionally save/reuse a SAVED application draft (strictly never APPLIED)
+    existing_app = (
+        await db.execute(
+            select(Application).where(
+                Application.candidate_profile_id == profile.id,
+                Application.opportunity_id == opp.id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if existing_app is None and request.save_application_draft:
+        note = "Prepared application packet draft (not yet submitted)."
+        existing_app = Application(
+            candidate_profile_id=profile.id,
+            opportunity_id=opp.id,
+            status=ApplicationStatus.SAVED,
+            applied_date=None,
+            notes=note,
+        )
+        db.add(existing_app)
+        await db.flush()
+        db.add(
+            ApplicationStatusHistory(
+                application_id=existing_app.id,
+                status=ApplicationStatus.SAVED,
+                notes=note,
+            )
+        )
+        await cache.invalidate_prefix(f"apps:list:{profile.id}")
+
+    await db.commit()
+    await db.refresh(session)
+    if existing_app is not None:
+        await db.refresh(existing_app)
+
+    return _build_preparation_packet_response(session, opp, resume, existing_app)
+
+
+async def save_preparation_answers(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    user: User,
+    request: SavePreparationAnswersRequest,
+) -> ApplicationPreparationPacketResponse:
+    """Save candidate-supplied preparation answers and notes onto an unfinished session."""
+    session = await get_autofill_session_by_id(db, session_id, user)
+    if session.status in (
+        AutofillSessionStatus.CANCELLED.value,
+        AutofillSessionStatus.SUBMITTED_VERIFIED.value,
+        AutofillSessionStatus.SUBMISSION_UNCERTAIN.value,
+    ):
+        raise AutofillStateError(f"Session in status '{session.status}' cannot be edited.")
+
+    for key, val in request.answers.items():
+        if not str(key).strip():
+            raise AnswerValidationError("Answer field key cannot be empty.")
+        if len(str(val)) > 2000:
+            raise AnswerValidationError(
+                f"Answer for '{key}' exceeds maximum length of 2000 characters."
+            )
+
+    now = datetime.now(UTC)
+    diag = dict(session.diagnostic_metadata or {})
+    prep = dict(diag.get("preparation") or {})
+    saved = dict(prep.get("saved_answers") or {})
+    for key, val in request.answers.items():
+        cleaned_key = str(key).strip()
+        cleaned_val = str(val).strip()
+        if cleaned_val:
+            saved[cleaned_key] = cleaned_val
+        else:
+            saved.pop(cleaned_key, None)
+    prep["saved_answers"] = saved
+    if request.notes is not None:
+        prep["notes"] = request.notes.strip() or None
+    prep["updated_at"] = now.isoformat()
+    diag["preparation"] = prep
+    invalidate_submission_confirmation_on_diag(diag)
+
+    session.diagnostic_metadata = diag
+    if session.status == AutofillSessionStatus.DATA_MAPPED.value:
+        session.status = AutofillSessionStatus.CANDIDATE_REVIEW.value
+    session.updated_at = now
+    await db.commit()
+    await db.refresh(session)
+
+    opp = (
+        await db.execute(select(Opportunity).where(Opportunity.id == session.opportunity_id))
+    ).scalar_one()
+    resume = None
+    if session.resume_id is not None:
+        resume = (
+            await db.execute(select(Resume).where(Resume.id == session.resume_id))
+        ).scalar_one_or_none()
+    existing_app = (
+        await db.execute(
+            select(Application).where(
+                Application.candidate_profile_id == session.candidate_profile_id,
+                Application.opportunity_id == session.opportunity_id,
+            )
+        )
+    ).scalar_one_or_none()
+    return _build_preparation_packet_response(session, opp, resume, existing_app)

@@ -11,18 +11,22 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.autofill import (
+    ApplicationPreparationPacketResponse,
+    ApplicationPreparePacketRequest,
     ApplicationQuestionsResponse,
+    AutofillCapabilitiesResponse,
     AutofillExecuteRequest,
     AutofillExecutionResponse,
     AutofillPrepareRequest,
     AutofillPreviewResponse,
+    AutofillSessionListResponse,
     AutofillSessionResponse,
     ConfirmAnswersRequest,
     ConfirmSubmissionRequest,
@@ -35,6 +39,7 @@ from app.schemas.autofill import (
     MissingFieldsResponse,
     ReviewSummaryResponse,
     SaveAnswersRequest,
+    SavePreparationAnswersRequest,
     SubmissionReadinessResponse,
     SubmissionResultResponse,
     SubmissionVerificationResponse,
@@ -76,16 +81,118 @@ from app.services.autofill import (
     confirm_session_answers,
     evaluate_submission_readiness,
     execute_autofill_session,
+    get_autofill_capabilities,
     get_autofill_session_by_id,
     get_session_questions,
     inspect_autofill_session,
+    list_autofill_sessions_for_user,
+    prepare_application_packet,
     prepare_autofill_session,
+    save_preparation_answers,
     save_session_answers,
     submit_confirmed_application,
     update_single_session_answer,
 )
 
 router = APIRouter()
+
+
+@router.get(
+    "/capabilities",
+    response_model=AutofillCapabilitiesResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Inspect runtime availability of browser autofill vs guided preparation",
+)
+async def get_capabilities_endpoint(
+    current_user: Annotated[User, Depends(get_current_active_user)],
+) -> AutofillCapabilitiesResponse:
+    return get_autofill_capabilities()
+
+
+@router.get(
+    "/sessions",
+    response_model=AutofillSessionListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="List unfinished or recent application preparation sessions for current user",
+)
+async def list_sessions_endpoint(
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    opportunity_id: uuid.UUID | None = Query(default=None),
+    include_terminal: bool = Query(default=False),
+) -> AutofillSessionListResponse:
+    return await list_autofill_sessions_for_user(
+        db,
+        current_user,
+        opportunity_id=opportunity_id,
+        include_terminal=include_terminal,
+    )
+
+
+@router.post(
+    "/prepare-packet",
+    response_model=ApplicationPreparationPacketResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Prepare or resume a browser-free application packet using verified profile & resume",
+)
+async def prepare_packet_endpoint(
+    payload: ApplicationPreparePacketRequest,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ApplicationPreparationPacketResponse:
+    try:
+        return await prepare_application_packet(db, current_user, payload)
+    except (CandidateProfileNotFoundError, ResumeNotFoundError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=exc.message,
+        ) from exc
+    except OpportunityUnavailableError as exc:
+        if "not found" in exc.message.lower():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=exc.message,
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.message,
+        ) from exc
+    except (InvalidURLError, ProhibitedDestinationError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=exc.message,
+        ) from exc
+
+
+@router.put(
+    "/{session_id}/preparation-answers",
+    response_model=ApplicationPreparationPacketResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Save missing mandatory answers or notes onto a prepared application packet",
+)
+async def save_preparation_answers_endpoint(
+    session_id: uuid.UUID,
+    payload: SavePreparationAnswersRequest,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ApplicationPreparationPacketResponse:
+    try:
+        return await save_preparation_answers(db, session_id, current_user, payload)
+    except AutofillSessionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=exc.message,
+        ) from exc
+    except AutofillStateError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=exc.message,
+        ) from exc
+    except AnswerValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.message,
+        ) from exc
 
 
 @router.post(

@@ -735,3 +735,79 @@ class AutofillPreviewResponse(BaseModel):
     summary: AutofillPreviewSummarySchema = Field(default_factory=AutofillPreviewSummarySchema)
     notes: list[str] = Field(default_factory=list)
     expires_at: datetime
+
+
+class AutofillCapabilitiesResponse(BaseModel):
+    """Runtime availability status for external browser automation vs guided preparation."""
+
+    autofill_enabled: bool
+    browser_automation_available: bool
+    manual_preparation_available: bool = True
+    supported_ats_providers: list[str] = Field(default_factory=lambda: ["greenhouse", "lever"])
+    allowed_ats_domains: list[str] = Field(default_factory=list)
+    reason: str
+
+
+class PreparationMissingFieldSchema(BaseModel):
+    """Actionable missing mandatory information detected during application preparation."""
+
+    field_key: str
+    label: str
+    category: str
+    required: bool = True
+    hint: str
+
+
+class ApplicationPreparePacketRequest(BaseModel):
+    """Payload to start or resume a browser-free application preparation packet."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    opportunity_id: uuid.UUID
+    resume_id: uuid.UUID | None = None
+    custom_answers: dict[str, str] = Field(default_factory=dict)
+    save_application_draft: bool = True
+
+
+class SavePreparationAnswersRequest(BaseModel):
+    """Payload to store missing preparation answers or notes onto a prepared session."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    answers: dict[str, str] = Field(default_factory=dict)
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class ApplicationPreparationPacketResponse(BaseModel):
+    """Browser-free prepared application packet usable across all environments."""
+
+    session_id: uuid.UUID
+    opportunity_id: uuid.UUID
+    opportunity_title: str
+    opportunity_company: str
+    status: str
+    ats_provider: str
+    ats_supported: bool
+    browser_automation_available: bool
+    manual_continue_required: bool
+    guidance_message: str
+    target_url: str
+    normalized_payload: dict[str, Any] = Field(default_factory=dict)
+    missing_fields: list[str] = Field(default_factory=list)
+    missing_mandatory_fields: list[PreparationMissingFieldSchema] = Field(default_factory=list)
+    saved_answers: dict[str, str] = Field(default_factory=dict)
+    preparation_notes: str | None = None
+    resume_id: uuid.UUID | None = None
+    resume_filename: str | None = None
+    linked_application_id: uuid.UUID | None = None
+    linked_application_status: str | None = None
+    expires_at: datetime
+    created_at: datetime
+    updated_at: datetime
+
+
+class AutofillSessionListResponse(BaseModel):
+    """List of autofill or application-preparation sessions owned by the candidate."""
+
+    items: list[AutofillSessionResponse] = Field(default_factory=list)
+    total: int = 0

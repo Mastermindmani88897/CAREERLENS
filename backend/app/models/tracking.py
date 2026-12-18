@@ -205,6 +205,7 @@ class Application(Base):
     status_history: Mapped[list["ApplicationStatusHistory"]] = relationship(
         "ApplicationStatusHistory",
         back_populates="application",
+        order_by="ApplicationStatusHistory.changed_at.asc()",
         cascade="all, delete-orphan",
     )
 

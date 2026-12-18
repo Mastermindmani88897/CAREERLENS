@@ -12,7 +12,12 @@ import {
 
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import type { ApplicationResponse, ApplicationStatus } from '@/types/application'
+import { getApplicationById } from '@/services/applicationService'
+import type {
+  ApplicationResponse,
+  ApplicationStatus,
+  ApplicationStatusHistoryItem,
+} from '@/types/application'
 import { ApplicationStatusBadge } from './ApplicationStatusBadge'
 import { StatusTransitionModal } from './StatusTransitionModal'
 
@@ -36,6 +41,10 @@ export function ApplicationCard({
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
+  const [historyItems, setHistoryItems] = useState<ApplicationStatusHistoryItem[] | null>(
+    application.status_history ?? null
+  )
+  const [historyLoading, setHistoryLoading] = useState(false)
 
   const opp = application.opportunity
 
@@ -122,22 +131,42 @@ export function ApplicationCard({
           {/* Notes and Dates */}
           <div className="pt-2 border-t border-border/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-4 text-muted-foreground flex-wrap">
-              {formattedAppliedDate && (
+              {formattedAppliedDate ? (
                 <span className="flex items-center gap-1">
                   <Calendar className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                   Applied: {formattedAppliedDate}
                 </span>
+              ) : (
+                <span className="flex items-center gap-1">
+                  <Calendar className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                  Updated:{' '}
+                  {new Date(application.updated_at).toLocaleDateString(undefined, {
+                    year: 'numeric',
+                    month: 'short',
+                    day: 'numeric',
+                  })}
+                </span>
               )}
-              {application.status_history && application.status_history.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => setShowHistory(!showHistory)}
-                  className="flex items-center gap-1 text-primary hover:underline font-medium cursor-pointer"
-                >
-                  <History className="h-3.5 w-3.5" aria-hidden="true" />
-                  {application.status_history.length} status events
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const nextOpen = !showHistory
+                  setShowHistory(nextOpen)
+                  if (nextOpen && !historyItems) {
+                    setHistoryLoading(true)
+                    void getApplicationById(application.id)
+                      .then((detail) => setHistoryItems(detail.status_history ?? []))
+                      .catch(() => setHistoryItems([]))
+                      .finally(() => setHistoryLoading(false))
+                  }
+                }}
+                className="flex items-center gap-1 text-primary hover:underline font-medium cursor-pointer"
+              >
+                <History className="h-3.5 w-3.5" aria-hidden="true" />
+                {historyItems && historyItems.length > 0
+                  ? `${historyItems.length} status event${historyItems.length === 1 ? '' : 's'}`
+                  : 'View History'}
+              </button>
             </div>
 
             {/* Action Buttons */}
@@ -175,36 +204,42 @@ export function ApplicationCard({
           )}
 
           {/* History Timeline Accordion */}
-          {showHistory && application.status_history && (
+          {showHistory && (
             <div className="pt-3 border-t border-border/60 space-y-2">
               <h4 className="text-[11px] font-bold text-foreground uppercase tracking-wider">
                 Status History Timeline
               </h4>
-              <div className="space-y-1.5">
-                {application.status_history.map((event) => (
-                  <div
-                    key={event.id}
-                    className="flex items-center justify-between p-2 rounded bg-muted/30 text-xs"
-                  >
-                    <div className="flex items-center gap-2">
-                      <ApplicationStatusBadge status={event.status} showIcon={false} />
-                      {event.notes && (
-                        <span className="text-muted-foreground text-[11px]">
-                          {event.notes}
-                        </span>
-                      )}
+              {historyLoading ? (
+                <p className="text-xs text-muted-foreground">Loading history...</p>
+              ) : (historyItems && historyItems.length > 0) ? (
+                <div className="space-y-1.5">
+                  {historyItems.map((event) => (
+                    <div
+                      key={event.id}
+                      className="flex items-center justify-between p-2 rounded bg-muted/30 text-xs"
+                    >
+                      <div className="flex items-center gap-2">
+                        <ApplicationStatusBadge status={event.status} showIcon={false} />
+                        {event.notes && (
+                          <span className="text-muted-foreground text-[11px]">
+                            {event.notes}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[10px] text-muted-foreground shrink-0">
+                        {new Date(event.changed_at).toLocaleString(undefined, {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
                     </div>
-                    <span className="text-[10px] text-muted-foreground shrink-0">
-                      {new Date(event.changed_at).toLocaleString(undefined, {
-                        month: 'short',
-                        day: 'numeric',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </span>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">No status history recorded.</p>
+              )}
             </div>
           )}
         </CardContent>

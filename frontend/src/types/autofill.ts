@@ -501,3 +501,51 @@ export interface FinalReviewResponse {
   confirmation: SubmissionConfirmationState
   submission?: SubmissionResultResponse | null
 }
+
+export interface AutofillCapabilitiesResponse {
+  autofill_enabled: boolean
+  browser_automation_available: boolean
+  manual_preparation_available: boolean
+  supported_ats_providers: string[]
+  allowed_ats_domains: string[]
+  reason: string
+}
+
+export interface PreparationMissingField {
+  field_key: string
+  label: string
+  category: string
+  required: boolean
+  hint: string
+}
+
+export interface ApplicationPreparationPacketResponse {
+  session_id: string
+  opportunity_id: string
+  opportunity_title: string
+  opportunity_company: string
+  status: string
+  ats_provider: string
+  ats_supported: boolean
+  browser_automation_available: boolean
+  manual_continue_required: boolean
+  guidance_message: string
+  target_url: string
+  normalized_payload: Record<string, unknown>
+  missing_fields: string[]
+  missing_mandatory_fields: PreparationMissingField[]
+  saved_answers: Record<string, string>
+  preparation_notes?: string | null
+  resume_id?: string | null
+  resume_filename?: string | null
+  linked_application_id?: string | null
+  linked_application_status?: string | null
+  expires_at: string
+  created_at: string
+  updated_at: string
+}
+
+export interface AutofillSessionListResponse {
+  items: AutofillSessionResponse[]
+  total: number
+}

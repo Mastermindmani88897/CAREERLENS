@@ -565,6 +565,7 @@ export function OpportunityDetailPage() {
         opportunityId={opportunity.id}
         jobUrl={opportunity.job_url}
         isAuthenticated={isAuthenticated}
+        onApplicationUpdated={() => void loadTrackedApplication()}
       />
 
       {/* Two Column Layout: Description and Skills/Details */}

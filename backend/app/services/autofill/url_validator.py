@@ -74,21 +74,26 @@ def validate_external_application_url(
     url: str,
     allowed_domains: list[str] | None = None,
     resolve_dns: bool = True,
+    *,
+    require_allowlisted_domain: bool = True,
+    allow_http: bool = False,
 ) -> tuple[str, list[str]]:
     """
-    Defensively validate an external application URL before opening in a browser.
+    Defensively validate an external application URL before opening or preparing.
 
     Args:
         url: Raw external application URL to validate.
         allowed_domains: Optional override for permitted ATS hostnames.
         resolve_dns: Whether to perform live DNS resolution and IP verification (default True).
+        require_allowlisted_domain: Require Greenhouse/Lever ATS domain allowlist (default True).
+        allow_http: Allow http:// as well as https:// for manual-only boards (default False).
 
     Returns:
         tuple of (sanitized_canonical_url, list_of_verified_public_ips)
 
     Raises:
-        InvalidURLError: For malformed syntax, non-HTTPS scheme, credentials, or control characters.
-        UnsupportedProviderError: If the hostname is not on the strict ATS allowlist.
+        InvalidURLError: For malformed syntax, disallowed scheme, credentials, or control chars.
+        UnsupportedProviderError: If domain allowlist is enforced and hostname is not permitted.
         ProhibitedDestinationError: If DNS resolves to a private, loopback, or reserved destination.
     """
     if not url or not isinstance(url, str):
@@ -103,10 +108,16 @@ def validate_external_application_url(
     except Exception as exc:
         raise InvalidURLError(f"Malformed URL structure: {exc}") from exc
 
-    # 1. Scheme enforcement: HTTPS ONLY
-    if parsed.scheme.lower() != "https":
+    # 1. Scheme enforcement
+    allowed_schemes = ("https", "http") if allow_http else ("https",)
+    if parsed.scheme.lower() not in allowed_schemes:
         raise InvalidURLError(
-            f"Prohibited URL scheme '{parsed.scheme}'. Only secure 'https://' URLs are supported."
+            f"Prohibited URL scheme '{parsed.scheme}'. "
+            + (
+                "Only 'http://' or 'https://' URLs are allowed."
+                if allow_http
+                else "Only secure 'https://' URLs are supported."
+            )
         )
 
     # 2. Rejection of embedded credentials (e.g. https://user:pass@example.com)
@@ -126,30 +137,35 @@ def validate_external_application_url(
     except ValueError:
         pass  # Hostname is not a raw IP, proceed
 
-    # 4. Allowlisted domain verification
-    active_allowed_domains = [
-        d.lower().strip()
-        for d in (allowed_domains or settings.AUTOFILL_ALLOWED_ATS_DOMAINS)
-        if d.strip()
-    ]
+    if hostname in ("localhost", "localhost.localdomain") or hostname.endswith(".local"):
+        raise ProhibitedDestinationError(f"Host '{hostname}' is a prohibited local destination.")
 
-    is_allowed = any(
-        hostname == domain or hostname.endswith(f".{domain}") for domain in active_allowed_domains
-    )
-    if not is_allowed:
-        raise UnsupportedProviderError(
-            f"Host '{hostname}' is not a supported ATS platform. "
-            f"Permitted platforms: {', '.join(active_allowed_domains)}."
+    # 4. Allowlisted domain verification (when ATS automation is targeted)
+    if require_allowlisted_domain:
+        active_allowed_domains = [
+            d.lower().strip()
+            for d in (allowed_domains or settings.AUTOFILL_ALLOWED_ATS_DOMAINS)
+            if d.strip()
+        ]
+
+        is_allowed = any(
+            hostname == domain or hostname.endswith(f".{domain}")
+            for domain in active_allowed_domains
         )
+        if not is_allowed:
+            raise UnsupportedProviderError(
+                f"Host '{hostname}' is not a supported ATS platform. "
+                f"Permitted platforms: {', '.join(active_allowed_domains)}."
+            )
 
     # 5. DNS Resolution and SSRF inspection
     verified_ips: list[str] = []
     if resolve_dns:
         try:
-            # Resolve both IPv4 and IPv6 records for the hostname
+            default_port = 80 if parsed.scheme.lower() == "http" else 443
             addr_info = resolve_hostname_ips(
                 hostname,
-                parsed.port or 443,
+                parsed.port or default_port,
             )
         except (socket.gaierror, socket.herror) as exc:
             raise InvalidURLError(f"DNS resolution failed for host '{hostname}': {exc}") from exc

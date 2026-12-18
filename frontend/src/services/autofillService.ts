@@ -5,10 +5,13 @@
  */
 
 import type {
+  ApplicationPreparationPacketResponse,
   ApplicationQuestionsResponse,
+  AutofillCapabilitiesResponse,
   AutofillExecuteRequest,
   AutofillExecutionResponse,
   AutofillPreviewResponse,
+  AutofillSessionListResponse,
   AutofillSessionResponse,
   ConfirmAnswersRequest,
   ConfirmSubmissionRequest,
@@ -480,5 +483,70 @@ export async function getSubmissionVerification(
     `/api/v1/autofill/${encodeURIComponent(sessionId)}/verification`,
     'GET',
     token
+  )
+}
+
+export async function getAutofillCapabilities(
+  token?: string
+): Promise<AutofillCapabilitiesResponse> {
+  return requestAutofillJson<AutofillCapabilitiesResponse>(
+    '/api/v1/autofill/capabilities',
+    'GET',
+    token
+  )
+}
+
+export async function listAutofillSessions(
+  opportunityId?: string,
+  includeTerminal = false,
+  token?: string
+): Promise<AutofillSessionListResponse> {
+  const query = new URLSearchParams()
+  if (opportunityId) query.set('opportunity_id', opportunityId)
+  if (includeTerminal) query.set('include_terminal', 'true')
+  const qs = query.toString()
+  return requestAutofillJson<AutofillSessionListResponse>(
+    qs ? `/api/v1/autofill/sessions?${qs}` : '/api/v1/autofill/sessions',
+    'GET',
+    token
+  )
+}
+
+export async function prepareApplicationPacket(
+  opportunityId: string,
+  options: {
+    resumeId?: string | null
+    customAnswers?: Record<string, string>
+    saveApplicationDraft?: boolean
+  } = {},
+  token?: string
+): Promise<ApplicationPreparationPacketResponse> {
+  return requestAutofillJson<ApplicationPreparationPacketResponse>(
+    '/api/v1/autofill/prepare-packet',
+    'POST',
+    token,
+    {
+      opportunity_id: opportunityId,
+      ...(options.resumeId ? { resume_id: options.resumeId } : {}),
+      ...(options.customAnswers ? { custom_answers: options.customAnswers } : {}),
+      save_application_draft: options.saveApplicationDraft ?? true,
+    }
+  )
+}
+
+export async function savePreparationAnswers(
+  sessionId: string,
+  answers: Record<string, string>,
+  notes?: string | null,
+  token?: string
+): Promise<ApplicationPreparationPacketResponse> {
+  return requestAutofillJson<ApplicationPreparationPacketResponse>(
+    `/api/v1/autofill/${encodeURIComponent(sessionId)}/preparation-answers`,
+    'PUT',
+    token,
+    {
+      answers,
+      ...(notes !== undefined ? { notes } : {}),
+    }
   )
 }

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
@@ -135,6 +135,7 @@ async def create_application(
     history = ApplicationStatusHistory(
         application_id=application.id,
         status=payload.status,
+        changed_at=datetime.now(UTC),
         notes=payload.notes or "Initial application status record.",
     )
     db.add(history)
@@ -183,10 +184,19 @@ async def update_application_status(
     if payload.notes is not None:
         application.notes = payload.notes
 
-    # Append audit trail
+    # Append audit trail with strictly monotonic timestamp
+    now_utc = datetime.now(UTC)
+    if application.status_history:
+        latest_changed_at = max(h.changed_at for h in application.status_history)
+        if latest_changed_at.tzinfo is None:
+            latest_changed_at = latest_changed_at.replace(tzinfo=UTC)
+        if now_utc <= latest_changed_at:
+            now_utc = latest_changed_at + timedelta(microseconds=1)
+
     history = ApplicationStatusHistory(
         application_id=application.id,
         status=target_status,
+        changed_at=now_utc,
         notes=payload.notes
         or (f"Transitioned from {current_status.value} to {target_status.value}."),
     )
