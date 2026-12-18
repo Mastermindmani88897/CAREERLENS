@@ -44,25 +44,27 @@ jobs:
           cache: "pip"
           cache-dependency-path: backend/requirements-dev.txt
 
-      - name: Install backend dependencies
+      - name: Install backend and browser worker test dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r backend/requirements-dev.txt
+          pip install -r browser_worker/requirements.txt
+          playwright install --with-deps chromium
 
       - name: Ruff Lint Check
         run: |
           cd backend
-          ruff check .
+          ruff check . ../browser_worker
 
       - name: Ruff Code Formatting Check
         run: |
           cd backend
-          ruff format --check .
+          ruff format --check . ../browser_worker
 
       - name: Bandit Static Security Scan
         run: |
           cd backend
-          bandit -r app alembic -ll
+          bandit -r app alembic ../browser_worker/app -ll
 
       - name: Initialize pgvector extension and least-privilege application user
         run: |
