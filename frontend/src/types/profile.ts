@@ -179,6 +179,11 @@ export interface ProfileSyncResult {
   experiences_added: number
   projects_added: number
   certifications_added: number
+  skills_removed?: number
+  educations_removed?: number
+  experiences_removed?: number
+  projects_removed?: number
+  certifications_removed?: number
   preserved_fields: string[]
   message: string
   profile_updated_at?: string | null

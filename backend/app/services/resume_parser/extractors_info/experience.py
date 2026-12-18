@@ -11,9 +11,11 @@ from app.schemas.resume import DetectedSections, ExtractedExperience
 # Common role/job title keywords
 ROLE_KEYWORDS = [
     r"\b(?:Software Engineer|Software Developer|Frontend Developer|Backend Developer)\b",
-    r"\b(?:Full[- ]?Stack Developer|Full[- ]?Stack Engineer|Web Developer)\b",
+    r"\b(?:Frontend Engineer|Backend Engineer|Web Developer|Mobile Developer|Mobile Engineer)\b",
+    r"\b(?:Full[- ]?Stack Developer|Full[- ]?Stack Engineer|Platform Engineer|Systems Engineer)\b",
     r"\b(?:Data Scientist|Data Analyst|Data Engineer|ML Engineer|Machine Learning Engineer)\b",
-    r"\b(?:DevOps Engineer|Cloud Engineer|System Administrator|QA Engineer)\b",
+    r"\b(?:AI Engineer|DevOps Engineer|Cloud Engineer|Site Reliability Engineer)\b",
+    r"\b(?:Security Engineer|System Administrator|QA Engineer)\b",
     r"\b(?:Software Engineering Intern|Software Developer Intern|Intern|Internship)\b",
     r"\b(?:Research Intern|Graduate Intern|Engineering Intern)\b",
 ]

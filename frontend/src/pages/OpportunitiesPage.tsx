@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { LoadingState } from '@/components/ui/loading-state'
+import { usePersonalization } from '@/contexts/PersonalizationContext'
 import { getOpportunities, syncLiveOpportunities } from '@/services/opportunityService'
 import type {
   Opportunity,
@@ -20,6 +21,7 @@ import type {
 } from '@/types/opportunity'
 
 export function OpportunitiesPage() {
+  const { personalizationVersion } = usePersonalization()
   const [opportunities, setOpportunities] = React.useState<Opportunity[]>([])
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(0)
@@ -62,11 +64,18 @@ export function OpportunitiesPage() {
   // Debounce keyword search by 300ms, immediately trigger other filters
   React.useEffect(() => {
     const handler = setTimeout(() => {
-      fetchOpportunities(filters)
+      void fetchOpportunities(filters)
     }, 300)
 
     return () => clearTimeout(handler)
   }, [filters, fetchOpportunities])
+
+  // Refresh discovery catalog cleanly when personalization runs after a resume sync
+  React.useEffect(() => {
+    if (personalizationVersion > 0) {
+      void fetchOpportunities(filters)
+    }
+  }, [personalizationVersion, filters, fetchOpportunities])
 
   const handleFilterChange = (newFilters: Partial<OpportunityFilterParams>) => {
     setFilters((prev) => ({ ...prev, ...newFilters }))

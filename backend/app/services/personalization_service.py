@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 # Bounded per-profile hybrid pre-evaluation cap for 512 MB / Neon responsiveness
 _MAX_HYBRID_EVALUATIONS = 40
-_MAX_RE_EVALUATE_EXISTING = 40
+_MAX_RE_EVALUATE_EXISTING = 60
 
 
 @dataclass

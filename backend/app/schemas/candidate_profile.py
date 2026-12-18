@@ -325,6 +325,11 @@ class ProfileSyncResult(BaseModel):
     experiences_added: int = 0
     projects_added: int = 0
     certifications_added: int = 0
+    skills_removed: int = 0
+    educations_removed: int = 0
+    experiences_removed: int = 0
+    projects_removed: int = 0
+    certifications_removed: int = 0
     preserved_fields: list[str] = Field(default_factory=list)
     message: str = "Profile synchronized successfully from resume."
     profile_updated_at: datetime | None = None

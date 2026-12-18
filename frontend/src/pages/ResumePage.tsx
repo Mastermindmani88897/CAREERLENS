@@ -357,6 +357,22 @@ export function ResumePage() {
                     <p className="text-muted-foreground">
                       Added: +{syncResult.skills_added} skills, +{syncResult.educations_added} education, +{syncResult.experiences_added} experience, +{syncResult.projects_added} projects, +{syncResult.certifications_added} certifications.
                     </p>
+                    {((syncResult.skills_removed ?? 0) +
+                      (syncResult.educations_removed ?? 0) +
+                      (syncResult.experiences_removed ?? 0) +
+                      (syncResult.projects_removed ?? 0) +
+                      (syncResult.certifications_removed ?? 0)) > 0 && (
+                      <p
+                        data-testid="resume-page-sync-reconciled"
+                        className="text-muted-foreground"
+                      >
+                        Reconciled obsolete resume entries: -{syncResult.skills_removed ?? 0} skills, -
+                        {syncResult.educations_removed ?? 0} education, -
+                        {syncResult.experiences_removed ?? 0} experience, -
+                        {syncResult.projects_removed ?? 0} projects, -
+                        {syncResult.certifications_removed ?? 0} certifications.
+                      </p>
+                    )}
                   </div>
                 )}
 

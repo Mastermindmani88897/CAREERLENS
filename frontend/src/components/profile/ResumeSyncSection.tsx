@@ -211,6 +211,23 @@ export function ResumeSyncSection({ onSync }: ResumeSyncSectionProps) {
               </div>
             </div>
 
+            {((syncResult.skills_removed ?? 0) +
+              (syncResult.educations_removed ?? 0) +
+              (syncResult.experiences_removed ?? 0) +
+              (syncResult.projects_removed ?? 0) +
+              (syncResult.certifications_removed ?? 0)) > 0 && (
+              <div className="text-xs pt-1 text-muted-foreground">
+                <span className="font-semibold text-foreground">
+                  Obsolete resume entries replaced:{' '}
+                </span>
+                -{syncResult.skills_removed ?? 0} skills, -
+                {syncResult.educations_removed ?? 0} education, -
+                {syncResult.experiences_removed ?? 0} experience, -
+                {syncResult.projects_removed ?? 0} projects, -
+                {syncResult.certifications_removed ?? 0} certifications
+              </div>
+            )}
+
             {syncResult.fields_updated && syncResult.fields_updated.length > 0 && (
               <div className="text-xs pt-1 text-muted-foreground">
                 <span className="font-semibold text-foreground">Root fields populated: </span>

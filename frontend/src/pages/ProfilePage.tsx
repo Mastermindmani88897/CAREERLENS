@@ -33,6 +33,7 @@ import type {
 
 export function ProfilePage() {
   const {
+    personalizationVersion,
     status: personalizationStatus,
     error: personalizationError,
     notifyProfileMutated,
@@ -57,6 +58,12 @@ export function ProfilePage() {
       setLoading(false)
     }
   }, [])
+
+  React.useEffect(() => {
+    if (personalizationVersion > 0) {
+      void fetchProfile()
+    }
+  }, [personalizationVersion, fetchProfile])
 
   React.useEffect(() => {
     let ignore = false
