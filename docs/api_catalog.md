@@ -1,6 +1,6 @@
 # CareerLens — REST API Catalog & Endpoint Reference (v1.1)
 
-This catalog provides an exact, comprehensive specification of all 34 REST API endpoints registered in CareerLens, grounded in the application source code and OpenAPI 3.1 definitions.
+This catalog specifies the REST API endpoints registered across CareerLens's 10 domain modules (`84` route handlers in FastAPI), grounded in the application source code and OpenAPI 3.1 definitions.
 
 ---
 
@@ -636,3 +636,28 @@ All `/api/v1/autofill/*` endpoints require `Authorization: Bearer <token>`, cand
 - **Endpoint**: `GET /api/v1/autofill/{session_id}/verification`
 - **Authentication**: Required (`Bearer <token>`)
 - **Purpose**: Returns `SubmissionVerificationResponse` detailing verified confirmation evidence and linked internal `application_id` created/updated after verified submission.
+
+---
+
+### 2.10. Phase 34 Guided Browser-Free Application Preparation Endpoints (`/api/v1/autofill`)
+
+#### 70. Get Autofill Runtime Capabilities
+- **Endpoint**: `GET /api/v1/autofill/capabilities`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Reports runtime availability of Playwright browser automation (`autofill_enabled`, `browser_automation_available`, `manual_preparation_available`, `supported_ats_providers`, `allowed_ats_domains`, and human-readable reason) without launching Chromium.
+
+#### 71. List Active Preparation / Autofill Sessions
+- **Endpoint**: `GET /api/v1/autofill/sessions`
+- **Authentication**: Required (`Bearer <token>`)
+- **Query Params**: Optional `opportunity_id`, `include_terminal` (`false` by default)
+- **Purpose**: Returns active non-expired sessions owned by the authenticated user so unfinished preparation workflows can be resumed reliably.
+
+#### 72. Prepare Browser-Free Application Packet
+- **Endpoint**: `POST /api/v1/autofill/prepare-packet`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Works even when `AUTOFILL_ENABLED=false` (e.g. 512 MB production hosts) and across public non-ATS job boards. Validates external URLs safely (rejecting localhost, private IPs, and unsupported schemes), computes verified candidate payloads and mandatory field gaps without fabricating values, creates or resumes an `AutofillSession`, and optionally bookmarks a single `saved` `Application` draft (never `applied`).
+
+#### 73. Save Guided Preparation Answers & Notes
+- **Endpoint**: `PUT /api/v1/autofill/{session_id}/preparation-answers`
+- **Authentication**: Required (`Bearer <token>`)
+- **Purpose**: Persists candidate-supplied field answers and preparation notes into the `AutofillSession` (`candidate_review` state), re-evaluates remaining missing mandatory fields, and enforces strict ownership and cancellation guards (`404` / `409`).

@@ -36,17 +36,17 @@ export function HomePage() {
     },
     {
       icon: <FileText className="h-6 w-6 text-primary" aria-hidden="true" />,
-      title: 'Tailored Interview Prep',
+      title: 'Guided Application Prep',
       description:
-        'Contextual technical and behavioral questions generated directly from candidate profile and opportunity requirements.',
-      tag: 'Preparation',
+        'Builds candidate application packets, surfaces missing required details before applying, and tracks verified application statuses.',
+      tag: 'Workflow',
     },
   ]
 
   const highlights = [
-    'PostgreSQL 18.6 with native pgvector cosine similarity',
-    'SQLAlchemy 2.x async architecture with least-privilege security',
-    'Strict relational data integrity with ON DELETE CASCADE guarantees',
+    'PostgreSQL with native pgvector cosine similarity',
+    'SQLAlchemy 2.x async architecture with strict per-user isolation',
+    'Deterministic resume extraction & source-aware profile sync',
     'Bcrypt salted authentication and RFC-compliant Bearer JWTs',
   ]
 

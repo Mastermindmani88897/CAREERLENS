@@ -61,6 +61,13 @@ export function OpportunitiesPage() {
     }
   }, [])
 
+  const filtersRef = React.useRef(filters)
+  React.useEffect(() => {
+    filtersRef.current = filters
+  }, [filters])
+
+  const lastHandledVersionRef = React.useRef(personalizationVersion)
+
   // Debounce keyword search by 300ms, immediately trigger other filters
   React.useEffect(() => {
     const handler = setTimeout(() => {
@@ -70,12 +77,13 @@ export function OpportunitiesPage() {
     return () => clearTimeout(handler)
   }, [filters, fetchOpportunities])
 
-  // Refresh discovery catalog cleanly when personalization runs after a resume sync
+  // Refresh discovery catalog only when personalization increments after a resume sync
   React.useEffect(() => {
-    if (personalizationVersion > 0) {
-      void fetchOpportunities(filters)
+    if (personalizationVersion > lastHandledVersionRef.current) {
+      lastHandledVersionRef.current = personalizationVersion
+      void fetchOpportunities(filtersRef.current)
     }
-  }, [personalizationVersion, filters, fetchOpportunities])
+  }, [personalizationVersion, fetchOpportunities])
 
   const handleFilterChange = (newFilters: Partial<OpportunityFilterParams>) => {
     setFilters((prev) => ({ ...prev, ...newFilters }))
@@ -135,7 +143,7 @@ export function OpportunitiesPage() {
             </h1>
           </div>
           <p className="text-sm text-muted-foreground">
-            Explore curated jobs, internships, and hackathons tailored for software and tech talent.
+            Explore curated jobs, internships, hackathons, and coding contests tailored for software and tech talent.
           </p>
         </div>
 

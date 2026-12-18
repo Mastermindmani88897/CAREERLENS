@@ -13,6 +13,7 @@ class SectionHeaderMatch(NamedTuple):
     section_name: str
     line_index: int
     header_text: str
+    inline_content: str = ""
 
 
 # Mapping of normalized section name to regex patterns recognizing section headers
@@ -92,6 +93,33 @@ def _match_section_header(line: str) -> str | None:
     return None
 
 
+_INLINE_SECTION_NAMES = frozenset(
+    {"summary", "skills", "education", "experience", "projects", "certifications"}
+)
+
+
+def _match_section_header_with_inline(
+    line: str,
+    current_section: str | None = None,
+) -> tuple[str, str] | None:
+    """Match standalone or inline 'Header: value' section headings safely."""
+    standalone = _match_section_header(line)
+    if standalone:
+        return standalone, ""
+
+    if ":" in line:
+        prefix, rest = line.split(":", 1)
+        inline_text = rest.strip()
+        if inline_text:
+            section_name = _match_section_header(prefix)
+            if section_name in _INLINE_SECTION_NAMES and not (
+                current_section == "skills" and section_name == "languages"
+            ):
+                return section_name, inline_text
+
+    return None
+
+
 def detect_sections(normalized_text: str) -> DetectedSections:
     """
     Deterministically segment normalized resume text into structured sections.
@@ -106,13 +134,18 @@ def detect_sections(normalized_text: str) -> DetectedSections:
     lines = normalized_text.split("\n")
     matches: list[SectionHeaderMatch] = []
 
+    current_section: str | None = None
     for i, line in enumerate(lines):
         line_clean = line.strip()
         if not line_clean:
             continue
-        section_name = _match_section_header(line_clean)
-        if section_name:
-            matches.append(SectionHeaderMatch(section_name, i, line_clean))
+        matched = _match_section_header_with_inline(line_clean, current_section)
+        if matched:
+            section_name, inline_content = matched
+            current_section = section_name
+            matches.append(
+                SectionHeaderMatch(section_name, i, line_clean, inline_content=inline_content)
+            )
 
     sections_dict: dict[str, list[str]] = {}
 
@@ -132,7 +165,10 @@ def detect_sections(normalized_text: str) -> DetectedSections:
     for idx, match in enumerate(matches):
         start_line = match.line_index + 1
         end_line = matches[idx + 1].line_index if idx + 1 < len(matches) else len(lines)
-        section_content_lines = [lines[j].strip() for j in range(start_line, end_line)]
+        section_content_lines: list[str] = []
+        if match.inline_content:
+            section_content_lines.append(match.inline_content)
+        section_content_lines.extend(lines[j].strip() for j in range(start_line, end_line))
         content = "\n".join(item for item in section_content_lines if item).strip()
 
         if match.section_name not in sections_dict:

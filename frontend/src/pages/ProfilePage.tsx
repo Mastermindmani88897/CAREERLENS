@@ -59,8 +59,11 @@ export function ProfilePage() {
     }
   }, [])
 
+  const lastHandledVersionRef = React.useRef(personalizationVersion)
+
   React.useEffect(() => {
-    if (personalizationVersion > 0) {
+    if (personalizationVersion > lastHandledVersionRef.current) {
+      lastHandledVersionRef.current = personalizationVersion
       void fetchProfile()
     }
   }, [personalizationVersion, fetchProfile])

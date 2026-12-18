@@ -42,7 +42,7 @@ describe('CareerLens Application Shell & Routing', () => {
       screen.getByText(/Explainable Skill-Gaps/i)
     ).toBeInTheDocument()
     expect(
-      screen.getByText(/Tailored Interview Prep/i)
+      screen.getByText(/Guided Application Prep/i)
     ).toBeInTheDocument()
   })
 
