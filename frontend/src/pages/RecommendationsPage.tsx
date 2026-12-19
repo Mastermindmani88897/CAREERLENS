@@ -112,6 +112,7 @@ export function RecommendationsPage() {
     work_mode: '',
     employment_type: '',
     location: '',
+    eligibility_scope: 'india_eligible_only',
   })
 
   // Fetch semantic recommendations (sequence-guarded against stale races)
@@ -234,6 +235,7 @@ export function RecommendationsPage() {
       work_mode: '',
       employment_type: '',
       location: '',
+      eligibility_scope: 'india_eligible_only',
     })
   }
 

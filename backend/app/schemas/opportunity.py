@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.models.enums import (
     EducationLevel,
     EmploymentType,
+    IndiaEligibilityStatus,
     OpportunitySource,
     OpportunityType,
     WorkMode,
@@ -64,6 +65,14 @@ class RawOpportunityRow(BaseModel):
     first_seen_at: datetime | None = None
     last_seen_at: datetime | None = None
     external_metadata: dict[str, Any] | None = None
+    eligible_countries: list[str] | None = None
+    excluded_countries: list[str] | None = None
+    work_location: str | None = None
+    remote_scope: str | None = None
+    india_eligible: bool | None = None
+    india_eligibility_status: IndiaEligibilityStatus | str | None = None
+    eligibility_evidence: str | None = None
+    eligibility_source: str | None = None
 
     model_config = ConfigDict(extra="ignore")
 
@@ -102,6 +111,14 @@ class OpportunityBase(BaseModel):
     first_seen_at: datetime | None = None
     last_seen_at: datetime | None = None
     external_metadata: dict[str, Any] | None = None
+    eligible_countries: list[str] = Field(default_factory=list)
+    excluded_countries: list[str] = Field(default_factory=list)
+    work_location: str | None = None
+    remote_scope: str | None = None
+    india_eligible: bool = False
+    india_eligibility_status: IndiaEligibilityStatus = IndiaEligibilityStatus.ELIGIBILITY_UNKNOWN
+    eligibility_evidence: str | None = None
+    eligibility_source: str | None = None
 
     @field_validator("job_url")
     @classmethod
@@ -156,6 +173,14 @@ class OpportunityUpdate(BaseModel):
     first_seen_at: datetime | None = None
     last_seen_at: datetime | None = None
     external_metadata: dict[str, Any] | None = None
+    eligible_countries: list[str] | None = None
+    excluded_countries: list[str] | None = None
+    work_location: str | None = None
+    remote_scope: str | None = None
+    india_eligible: bool | None = None
+    india_eligibility_status: IndiaEligibilityStatus | None = None
+    eligibility_evidence: str | None = None
+    eligibility_source: str | None = None
 
     @field_validator("job_url")
     @classmethod

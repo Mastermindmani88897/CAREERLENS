@@ -12,9 +12,10 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import get_logger
-from app.models.enums import OpportunitySource
+from app.models.enums import IndiaEligibilityStatus, OpportunitySource
 from app.models.opportunity import Opportunity, OpportunitySkill
 from app.schemas.opportunity import OpportunityIngestResult, RawOpportunityRow
+from app.services.india_eligibility_classifier import classify_india_eligibility
 from app.services.opportunity_normalizer import (
     normalize_currency,
     normalize_education_level,
@@ -286,6 +287,62 @@ async def ingest_raw_records(
                 elif str(raw.is_active).strip().lower() in ("false", "0", "no"):
                     is_active = False
 
+            # India residency & geographic eligibility classification
+            elig = classify_india_eligibility(
+                title=clean_title,
+                description=clean_desc,
+                opportunity_type=opp_type,
+                work_mode=work_mode,
+                source=source,
+                location_city=city,
+                location_state=state,
+                location_country=country,
+                external_metadata=ext_meta,
+            )
+            eligible_countries = (
+                list(raw.eligible_countries)
+                if raw.eligible_countries is not None
+                else elig.eligible_countries
+            )
+            excluded_countries = (
+                list(raw.excluded_countries)
+                if raw.excluded_countries is not None
+                else elig.excluded_countries
+            )
+            work_location = (
+                sanitize_text(raw.work_location) or None
+                if raw.work_location is not None
+                else elig.work_location
+            )
+            remote_scope = (
+                sanitize_text(raw.remote_scope) or None
+                if raw.remote_scope is not None
+                else elig.remote_scope
+            )
+            if raw.india_eligibility_status is not None:
+                status_val = (
+                    raw.india_eligibility_status.value
+                    if isinstance(raw.india_eligibility_status, IndiaEligibilityStatus)
+                    else str(raw.india_eligibility_status)
+                )
+            else:
+                status_val = elig.india_eligibility_status.value
+            india_eligible_val = (
+                bool(raw.india_eligible)
+                if raw.india_eligible is not None
+                else (status_val == IndiaEligibilityStatus.INDIA_ELIGIBLE_VERIFIED.value)
+            )
+            eligibility_evidence = (
+                sanitize_text(raw.eligibility_evidence) or None
+                if raw.eligibility_evidence is not None
+                else elig.eligibility_evidence
+            )
+            eligibility_source = (
+                sanitize_text(raw.eligibility_source) or None
+                if raw.eligibility_source is not None
+                else elig.eligibility_source
+            )
+
             # 3. Deduplication Check
             is_dup = await check_is_duplicate(
                 db=db,
@@ -317,6 +374,14 @@ async def ingest_raw_records(
                     location_city=city,
                     location_state=state,
                     location_country=country,
+                    eligible_countries=eligible_countries,
+                    excluded_countries=excluded_countries,
+                    work_location=work_location[:255] if work_location else None,
+                    remote_scope=remote_scope[:64] if remote_scope else None,
+                    india_eligible=india_eligible_val,
+                    india_eligibility_status=status_val,
+                    eligibility_evidence=eligibility_evidence,
+                    eligibility_source=eligibility_source[:100] if eligibility_source else None,
                     work_mode=work_mode,
                     employment_type=emp_type,
                     salary_min=sal_min,

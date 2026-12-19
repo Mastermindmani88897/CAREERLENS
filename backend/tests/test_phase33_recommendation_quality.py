@@ -65,6 +65,8 @@ async def _seed_diverse_catalog(db_session: AsyncSession, tag: str) -> dict[str,
         source=OpportunitySource.API,
         source_id=f"p33-py-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     react_job = Opportunity(
         title="Senior React TypeScript Frontend Engineer",
@@ -79,6 +81,8 @@ async def _seed_diverse_catalog(db_session: AsyncSession, tag: str) -> dict[str,
         source=OpportunitySource.API,
         source_id=f"p33-react-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     fullstack_job = Opportunity(
         title="Full-Stack Python & React Engineer",
@@ -95,6 +99,8 @@ async def _seed_diverse_catalog(db_session: AsyncSession, tag: str) -> dict[str,
         source=OpportunitySource.API,
         source_id=f"p33-fs-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     # Cross-source duplicate of py_job with different URL/source_id
     py_dup = Opportunity(
@@ -111,6 +117,8 @@ async def _seed_diverse_catalog(db_session: AsyncSession, tag: str) -> dict[str,
         source=OpportunitySource.REMOTEOK,
         source_id=f"p33-py-dup-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     ml_intern_noisy_tag = Opportunity(
         title="Machine Learning Engineer Intern - Computer Vision",
@@ -125,6 +133,8 @@ async def _seed_diverse_catalog(db_session: AsyncSession, tag: str) -> dict[str,
         source=OpportunitySource.ARBEITNOW,
         source_id=f"p33-ml-intern-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     marketing_intern = Opportunity(
         title="Brand and Communications Associate",
@@ -139,6 +149,8 @@ async def _seed_diverse_catalog(db_session: AsyncSession, tag: str) -> dict[str,
         source=OpportunitySource.ARBEITNOW,
         source_id=f"p33-mkt-intern-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     py_hackathon = Opportunity(
         title="AI & Python Builders Hackathon",
@@ -153,6 +165,8 @@ async def _seed_diverse_catalog(db_session: AsyncSession, tag: str) -> dict[str,
         source=OpportunitySource.API,
         source_id=f"p33-py-hack-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     cf_contest = Opportunity(
         title="Codeforces Round 999 (Div. 2)",
@@ -167,6 +181,8 @@ async def _seed_diverse_catalog(db_session: AsyncSession, tag: str) -> dict[str,
         source=OpportunitySource.CODEFORCES,
         source_id=f"p33-cf-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
 
     all_opps = [

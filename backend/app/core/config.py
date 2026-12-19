@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     LEVER_SITE_TOKENS: str = ""
     ADZUNA_APP_ID: str = ""
     ADZUNA_APP_KEY: str = ""
+    ADZUNA_COUNTRY: str = "in"
     USAJOBS_API_KEY: str = ""
     USAJOBS_EMAIL: str = ""
 

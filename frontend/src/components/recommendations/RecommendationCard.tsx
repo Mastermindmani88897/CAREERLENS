@@ -21,6 +21,7 @@ import {
 } from 'lucide-react'
 
 import { EligibilityBadge } from '@/components/matching/EligibilityBadge'
+import { IndiaEligibilityBadge } from '@/components/opportunities/IndiaEligibilityBadge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
@@ -96,13 +97,16 @@ export function RecommendationCard({
   }
 
   // Format location
-  const locationText = [
-    item.location_city,
-    item.location_state,
-    item.location_country,
-  ]
-    .filter(Boolean)
-    .join(', ')
+  const locationText =
+    [
+      item.location_city,
+      item.location_state,
+      item.location_country,
+    ]
+      .filter(Boolean)
+      .join(', ') ||
+    item.work_location ||
+    ''
 
   // Format experience requirement
   const formatExperience = () => {
@@ -162,6 +166,13 @@ export function RecommendationCard({
                   {item.employment_type}
                 </Badge>
               )}
+              <IndiaEligibilityBadge
+                status={item.india_eligibility_status}
+                indiaEligible={item.india_eligible}
+                workMode={item.work_mode}
+                remoteScope={item.remote_scope}
+                evidence={item.eligibility_evidence}
+              />
 
               {/* Semantic Similarity Neutral Badge */}
               <div

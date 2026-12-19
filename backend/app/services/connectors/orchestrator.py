@@ -241,6 +241,7 @@ class ConnectorOrchestrator:
 
 def get_all_connectors() -> list[BaseOpportunityConnector]:
     """Instantiate and return all registered connectors across Wave 1, Wave 2, and Hackathons."""
+    from app.core.config import settings
     from app.services.connectors.adzuna import AdzunaConnector
     from app.services.connectors.arbeitnow import ArbeitnowConnector
     from app.services.connectors.codeforces import CodeforcesConnector
@@ -256,7 +257,7 @@ def get_all_connectors() -> list[BaseOpportunityConnector]:
         ArbeitnowConnector(),
         CodeforcesConnector(),
         GreenhouseConnector(),
-        AdzunaConnector(),
+        AdzunaConnector(country=settings.ADZUNA_COUNTRY),
         USAJOBSConnector(),
         LeverConnector(),
         RemoteOKConnector(),

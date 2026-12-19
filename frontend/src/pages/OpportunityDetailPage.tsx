@@ -35,6 +35,8 @@ import { MatchScoreCard } from '@/components/matching/MatchScoreCard'
 import { MatchWarningsList } from '@/components/matching/MatchWarningsList'
 import { SevenFactorBreakdown } from '@/components/matching/SevenFactorBreakdown'
 import { SkillGapCard } from '@/components/matching/SkillGapCard'
+import { IndiaEligibilityBadge } from '@/components/opportunities/IndiaEligibilityBadge'
+import { OpportunityCard } from '@/components/opportunities/OpportunityCard'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -46,14 +48,15 @@ import {
   updateApplicationStatus,
 } from '@/services/applicationService'
 import { getMatchByOpportunityId, triggerMatch, MatchingError } from '@/services/matchingService'
-import { getOpportunityById } from '@/services/opportunityService'
+import { getOpportunityById, getRelatedOpportunities } from '@/services/opportunityService'
 import type { ApplicationResponse, ApplicationStatus } from '@/types/application'
 import type { MatchResponse } from '@/types/matching'
-import type { OpportunityDetail } from '@/types/opportunity'
+import type { Opportunity, OpportunityDetail } from '@/types/opportunity'
 
 export function OpportunityDetailPage() {
   const { id } = useParams<{ id: string }>()
   const [opportunity, setOpportunity] = React.useState<OpportunityDetail | null>(null)
+  const [relatedOpportunities, setRelatedOpportunities] = React.useState<Opportunity[]>([])
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
 
@@ -81,6 +84,11 @@ export function OpportunityDetailPage() {
     try {
       const data = await getOpportunityById(id)
       setOpportunity(data)
+      if (typeof getRelatedOpportunities === 'function') {
+        getRelatedOpportunities(id, 4)
+          .then((related) => setRelatedOpportunities(related))
+          .catch(() => setRelatedOpportunities([]))
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to load opportunity details.'
       setError(msg)
@@ -254,7 +262,7 @@ export function OpportunityDetailPage() {
     opportunity.location_country,
   ]
     .filter(Boolean)
-    .join(', ') || 'Not specified'
+    .join(', ') || opportunity.work_location || 'Not specified'
 
   // Experience requirement
   const formatExperience = () => {
@@ -308,6 +316,13 @@ export function OpportunityDetailPage() {
                   {opportunity.employment_type}
                 </Badge>
               )}
+              <IndiaEligibilityBadge
+                status={opportunity.india_eligibility_status}
+                indiaEligible={opportunity.india_eligible}
+                workMode={opportunity.work_mode}
+                remoteScope={opportunity.remote_scope}
+                evidence={opportunity.eligibility_evidence}
+              />
               {match && (
                 <EligibilityBadge status={match.eligibility_status} />
               )}
@@ -453,6 +468,32 @@ export function OpportunityDetailPage() {
           </div>
         </div>
       </div>
+
+      {/* Country Eligibility Notice Banner (for Unverified or Ineligible listings) */}
+      {opportunity.india_eligibility_status === 'india_ineligible_verified' && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-800 dark:text-rose-200"
+        >
+          <p className="font-semibold">Not Eligible for Candidates Residing in India</p>
+          <p className="mt-1">
+            {opportunity.eligibility_evidence ||
+              'This opportunity appears restricted to countries or work authorization outside India.'}
+          </p>
+        </div>
+      )}
+      {opportunity.india_eligibility_status === 'eligibility_unknown' && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-800 dark:text-amber-200"
+        >
+          <p className="font-semibold">India Eligibility Unverified</p>
+          <p className="mt-1">
+            {opportunity.eligibility_evidence ||
+              'Country residency eligibility for India could not be verified from this listing.'}
+          </p>
+        </div>
+      )}
 
       {/* Personalized Match Evaluation Section */}
       <section aria-label="Personalized Match Evaluation" className="space-y-4">
@@ -664,6 +705,30 @@ export function OpportunityDetailPage() {
                   {opportunity.source}
                 </span>
               </div>
+              {opportunity.work_location && (
+                <div className="flex justify-between items-center py-1 border-b border-border/40 gap-2">
+                  <span className="text-muted-foreground">Work Scope</span>
+                  <span className="font-medium text-foreground text-right">
+                    {opportunity.work_location}
+                  </span>
+                </div>
+              )}
+              {opportunity.eligible_countries && opportunity.eligible_countries.length > 0 && (
+                <div className="flex justify-between items-center py-1 border-b border-border/40 gap-2">
+                  <span className="text-muted-foreground">Eligible Scope</span>
+                  <span className="font-medium text-foreground text-right">
+                    {opportunity.eligible_countries.join(', ')}
+                  </span>
+                </div>
+              )}
+              {opportunity.eligibility_evidence && (
+                <div className="py-1 border-b border-border/40 space-y-1">
+                  <span className="text-muted-foreground block">Eligibility Evidence</span>
+                  <p className="text-foreground/90 leading-relaxed">
+                    {opportunity.eligibility_evidence}
+                  </p>
+                </div>
+              )}
               <div className="flex justify-between items-center py-1">
                 <span className="text-muted-foreground">Date Listed</span>
                 <span className="font-medium text-foreground">
@@ -674,6 +739,24 @@ export function OpportunityDetailPage() {
           </Card>
         </div>
       </div>
+
+      {relatedOpportunities.length > 0 && (
+        <section aria-label="Related India-Eligible Opportunities" className="space-y-4 pt-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xl font-bold tracking-tight text-foreground">
+              Related India-Eligible Opportunities
+            </h2>
+            <Link to="/opportunities" className="text-xs font-medium text-primary hover:underline">
+              Browse all &rarr;
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {relatedOpportunities.map((rel) => (
+              <OpportunityCard key={rel.id} opportunity={rel} />
+            ))}
+          </div>
+        </section>
+      )}
 
       {trackedApp && (
         <StatusTransitionModal

@@ -4,6 +4,7 @@
  */
 
 import type {
+  Opportunity,
   OpportunityDetail,
   OpportunityFilterParams,
   OpportunityListResponse,
@@ -61,6 +62,12 @@ export async function getOpportunities(
   if (params.keyword && params.keyword.trim()) {
     query.set('keyword', params.keyword.trim())
   }
+  if (params.india_only !== undefined) {
+    query.set('india_only', String(params.india_only))
+  }
+  if (params.eligibility_scope) {
+    query.set('eligibility_scope', params.eligibility_scope)
+  }
   if (params.sort_by) query.set('sort_by', params.sort_by)
 
   const token = localStorage.getItem('access_token')
@@ -107,6 +114,33 @@ export async function getOpportunityById(id: string): Promise<OpportunityDetail>
   if (!response.ok) {
     const errorMsg = await parseErrorMessage(response)
     throw new Error(errorMsg)
+  }
+
+  return response.json()
+}
+
+/**
+ * Fetch active, verified India-eligible opportunities related to a given opportunity ID.
+ */
+export async function getRelatedOpportunities(
+  id: string,
+  limit = 4
+): Promise<Opportunity[]> {
+  const token = localStorage.getItem('access_token')
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+
+  const response = await fetch(`/api/v1/opportunities/${id}/related?limit=${limit}`, {
+    method: 'GET',
+    headers,
+  })
+
+  if (!response.ok) {
+    return []
   }
 
   return response.json()

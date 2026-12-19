@@ -41,6 +41,7 @@ from app.models.enums import (
     EducationLevel,
     EligibilityStatus,
     EmploymentType,
+    IndiaEligibilityStatus,
     WorkMode,
 )
 from app.models.opportunity import Opportunity
@@ -821,6 +822,16 @@ def compute_hybrid_match(
         employment_type_result=emp_result,
         final_score=final_score,
     )
+
+    india_status = getattr(opportunity, "india_eligibility_status", None)
+    if india_status == IndiaEligibilityStatus.INDIA_INELIGIBLE_VERIFIED.value:
+        warn = "Geographic eligibility warning: opportunity restricts eligibility outside India."
+        if warn not in all_warnings:
+            all_warnings.append(warn)
+    elif india_status == IndiaEligibilityStatus.ELIGIBILITY_UNKNOWN.value:
+        warn = "Country eligibility for India could not be verified."
+        if warn not in all_warnings:
+            all_warnings.append(warn)
 
     score_breakdown = {
         "weights": {

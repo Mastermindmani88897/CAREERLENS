@@ -53,7 +53,7 @@ def _build_sample_wave_records(test_uuid: str) -> list[RawOpportunityRow]:
             opportunity_type="job",
             employment_type="fulltime",
             work_mode="remote",
-            location_country="United States",
+            location_country="India, United States",
             salary_min=130000,
             salary_max=160000,
             salary_currency="USD",

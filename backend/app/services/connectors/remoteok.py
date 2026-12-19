@@ -164,7 +164,7 @@ def _parse_record(item: dict[str, Any]) -> RawOpportunityRow | None:
     if not canonical_url:
         canonical_url = f"https://remoteok.com/remote-jobs/{raw_id}"
 
-    location_str = (item.get("location") or "").strip() or "Remote / Worldwide"
+    location_str = (item.get("location") or "").strip()
 
     # Dates
     dt = _parse_date(item.get("date"))
@@ -180,7 +180,7 @@ def _parse_record(item: dict[str, Any]) -> RawOpportunityRow | None:
     metadata: dict[str, Any] = {
         "remoteok_id": str(raw_id),
         "epoch": item.get("epoch"),
-        "raw_location": location_str,
+        "raw_location": location_str or None,
         "attribution": "Remote OK (https://remoteok.com)",
     }
 
@@ -193,7 +193,7 @@ def _parse_record(item: dict[str, Any]) -> RawOpportunityRow | None:
         work_mode=WorkMode.REMOTE,  # All Remote OK jobs are remote
         location_city=None,
         location_state=None,
-        location_country=location_str if location_str != "Remote / Worldwide" else None,
+        location_country=location_str or None,
         salary_min=sal_min,
         salary_max=sal_max,
         salary_currency=currency,

@@ -185,6 +185,7 @@ def _parse_record(job: dict[str, Any]) -> RawOpportunityRow | None:
                 "remotive_id": job_id,
                 "category": job.get("category") or "",
                 "company_logo": job.get("company_logo") or "",
+                "candidate_required_location": candidate_location or "",
             },
         )
     except Exception as exc:

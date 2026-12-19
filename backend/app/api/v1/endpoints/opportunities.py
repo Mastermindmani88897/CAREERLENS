@@ -28,7 +28,12 @@ from app.core.cache import (
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.db.session import get_db
-from app.models.enums import EmploymentType, OpportunityType, WorkMode
+from app.models.enums import (
+    EmploymentType,
+    IndiaEligibilityScope,
+    OpportunityType,
+    WorkMode,
+)
 from app.models.opportunity import Opportunity, OpportunitySkill
 from app.models.user import User
 from app.schemas.opportunity import (
@@ -39,6 +44,7 @@ from app.schemas.opportunity import (
     OpportunitySortBy,
     RawOpportunityRow,
 )
+from app.services.india_eligibility_classifier import build_india_eligibility_clauses
 from app.services.opportunity_ingest_service import (
     ingest_csv_content,
     ingest_raw_records,
@@ -236,14 +242,30 @@ async def list_opportunities(
             "location, or required/preferred skill names"
         ),
     ),
+    india_only: bool = Query(
+        True,
+        description="Restrict discovery to verified India-eligible opportunities",
+    ),
+    eligibility_scope: IndiaEligibilityScope | None = Query(
+        None,
+        description=(
+            "Optional eligibility filter scope: india_eligible_only (default), "
+            "include_unverified, unverified_only, or all"
+        ),
+    ),
     sort_by: OpportunitySortBy = Query(OpportunitySortBy.NEWEST, description="Sorting criteria"),
 ) -> OpportunityListResponse:
     """
     Public opportunity discovery endpoint.
-    Strictly discovers active opportunities (`is_active == True`).
+    Strictly discovers active opportunities (`is_active == True`) and by default
+    filters to verified India-eligible opportunities (`india_eligible == True`).
     Supports keyword matching across core fields and relational skill names,
     mathematical experience interval overlap, category filters, and safe sorting.
     """
+    effective_scope = eligibility_scope or (
+        IndiaEligibilityScope.INDIA_ELIGIBLE_ONLY if india_only else IndiaEligibilityScope.ALL
+    )
+
     # 0. Check cache for identical filter dimensions
     cache_params = {
         "page": page,
@@ -255,6 +277,7 @@ async def list_opportunities(
         "min_experience_years": min_experience_years,
         "max_experience_years": max_experience_years,
         "keyword": keyword.strip() if keyword else None,
+        "eligibility_scope": effective_scope.value,
         "sort_by": sort_by.value if sort_by else None,
     }
     cache_key = make_opportunity_list_key(cache_params)
@@ -272,7 +295,15 @@ async def list_opportunities(
             await cache.invalidate_prefix("recom:")
 
     # 1. Base filter: Public discovery is strictly limited to active opportunities
-    base_filter = [Opportunity.is_active.is_(True)]
+    #    and India eligibility scope (defaults to verified India-eligible only)
+    base_filter = [
+        Opportunity.is_active.is_(True),
+        *build_india_eligibility_clauses(
+            Opportunity,
+            india_only=india_only,
+            eligibility_scope=effective_scope,
+        ),
+    ]
 
     # 2. Opportunity type filter
     if opportunity_type is not None:
@@ -286,7 +317,7 @@ async def list_opportunities(
     if employment_type is not None:
         base_filter.append(Opportunity.employment_type == employment_type)
 
-    # 5. Location filter (matches city, state, or country substring case-insensitively)
+    # 5. Location filter (matches city, state, country, or normalized work_location substring)
     if location and location.strip():
         loc_term = f"%{location.strip()}%"
         base_filter.append(
@@ -294,6 +325,7 @@ async def list_opportunities(
                 Opportunity.location_city.ilike(loc_term),
                 Opportunity.location_state.ilike(loc_term),
                 Opportunity.location_country.ilike(loc_term),
+                Opportunity.work_location.ilike(loc_term),
             )
         )
 
@@ -336,6 +368,7 @@ async def list_opportunities(
                 Opportunity.company.ilike(kw_term),
                 Opportunity.description.ilike(kw_term),
                 Opportunity.location_city.ilike(kw_term),
+                Opportunity.work_location.ilike(kw_term),
                 skill_subquery,
             )
         )
@@ -409,3 +442,60 @@ async def get_opportunity(
     response = OpportunityDetailResponse.model_validate(opp)
     await cache.set(cache_key, response, ttl=300.0)
     return response
+
+
+@router.get(
+    "/{id}/related",
+    response_model=list[OpportunityResponse],
+    summary="Retrieve related active India-eligible opportunities",
+)
+async def get_related_opportunities(
+    id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    limit: int = Query(4, ge=1, le=12, description="Maximum number of related opportunities"),
+) -> list[OpportunityResponse]:
+    """
+    Return up to `limit` active, verified India-eligible opportunities related to `{id}`
+    by opportunity type, skill overlap, or semantic similarity.
+    """
+    target_stmt = select(Opportunity).where(Opportunity.id == id)
+    target = (await db.execute(target_stmt)).scalar_one_or_none()
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Opportunity not found.",
+        )
+
+    filters = [
+        Opportunity.is_active.is_(True),
+        Opportunity.id != target.id,
+        *build_india_eligibility_clauses(
+            Opportunity,
+            india_only=True,
+            eligibility_scope=IndiaEligibilityScope.INDIA_ELIGIBLE_ONLY,
+        ),
+    ]
+    pool_stmt = (
+        select(Opportunity)
+        .where(*filters)
+        .order_by(Opportunity.posted_date.desc().nulls_last(), Opportunity.created_at.desc())
+        .limit(60)
+    )
+    candidates = list((await db.execute(pool_stmt)).scalars().all())
+    if not candidates:
+        return []
+
+    target_skills = {
+        s.lower() for s in (target.required_skills or []) + (target.preferred_skills or [])
+    }
+
+    def _related_score(cand: Opportunity) -> tuple[int, int]:
+        same_type = 1 if cand.opportunity_type == target.opportunity_type else 0
+        cand_skills = {
+            s.lower() for s in (cand.required_skills or []) + (cand.preferred_skills or [])
+        }
+        overlap = len(target_skills & cand_skills)
+        return (same_type, overlap)
+
+    ranked = sorted(candidates, key=_related_score, reverse=True)
+    return [OpportunityResponse.model_validate(item) for item in ranked[:limit]]

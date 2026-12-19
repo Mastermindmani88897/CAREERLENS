@@ -165,7 +165,11 @@ def _parse_record(job: dict[str, Any]) -> RawOpportunityRow | None:
         if isinstance(created_at, (int, float)):
             posted_date = str(int(created_at))
 
-        ext_meta: dict[str, Any] = {"slug": slug}
+        ext_meta: dict[str, Any] = {
+            "slug": slug,
+            "raw_location": location_str.strip() or None,
+            "remote": is_remote,
+        }
         if visa_sponsorship is not None:
             ext_meta["visa_sponsorship"] = visa_sponsorship
 

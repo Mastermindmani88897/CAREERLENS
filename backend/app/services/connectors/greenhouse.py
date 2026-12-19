@@ -154,6 +154,7 @@ def _parse_job(
                 "board_token": board_token,
                 "department": department or "",
                 "requisition_id": job.get("requisition_id") or "",
+                "raw_location": location_raw or "",
             },
         )
     except Exception as exc:

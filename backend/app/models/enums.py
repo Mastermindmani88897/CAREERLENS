@@ -88,6 +88,23 @@ class OpportunitySource(StrEnum):
     DEVPOST = "devpost"
 
 
+class IndiaEligibilityStatus(StrEnum):
+    """Country residency eligibility status for candidates residing in India."""
+
+    INDIA_ELIGIBLE_VERIFIED = "india_eligible_verified"
+    INDIA_INELIGIBLE_VERIFIED = "india_ineligible_verified"
+    ELIGIBILITY_UNKNOWN = "eligibility_unknown"
+
+
+class IndiaEligibilityScope(StrEnum):
+    """API query filter scope for India residency eligibility."""
+
+    INDIA_ELIGIBLE_ONLY = "india_eligible_only"
+    INCLUDE_UNVERIFIED = "include_unverified"
+    UNVERIFIED_ONLY = "unverified_only"
+    ALL = "all"
+
+
 class EligibilityStatus(StrEnum):
     """Eligibility status resulting from candidate evaluation."""
 

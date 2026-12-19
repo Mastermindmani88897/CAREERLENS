@@ -9,6 +9,7 @@ import { Search, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type {
+  IndiaEligibilityScope,
   OpportunityFilterParams,
   OpportunitySortBy,
   OpportunityType,
@@ -67,8 +68,9 @@ export function OpportunityFilters({
       filters.work_mode ||
       filters.employment_type ||
       filters.location ||
-      filters.min_experience_years !== undefined && filters.min_experience_years !== '' ||
-      filters.max_experience_years !== undefined && filters.max_experience_years !== '' ||
+      (filters.eligibility_scope && filters.eligibility_scope !== 'india_eligible_only') ||
+      (filters.min_experience_years !== undefined && filters.min_experience_years !== '') ||
+      (filters.max_experience_years !== undefined && filters.max_experience_years !== '') ||
       filters.keyword
   )
 
@@ -143,8 +145,8 @@ export function OpportunityFilters({
         })}
       </div>
 
-      {/* Detailed Multi-Facet Row: Work Mode, Experience Preset, Location */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+      {/* Detailed Multi-Facet Row: Work Mode, Experience Preset, Location, India Eligibility */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
         {/* Work Mode */}
         <div>
           <label htmlFor="work-mode-select" className="block text-xs font-medium text-muted-foreground mb-1">
@@ -201,11 +203,33 @@ export function OpportunityFilters({
           <Input
             id="location-input"
             type="text"
-            placeholder="e.g. San Francisco, Remote, London"
+            placeholder="e.g. Bengaluru, Hyderabad, Remote India"
             value={filters.location || ''}
             onChange={(e) => onFilterChange({ location: e.target.value, page: 1 })}
             className="h-8 text-xs bg-background"
           />
+        </div>
+
+        {/* India Eligibility Scope Filter */}
+        <div>
+          <label htmlFor="india-eligibility-select" className="block text-xs font-medium text-muted-foreground mb-1">
+            India Eligibility
+          </label>
+          <select
+            id="india-eligibility-select"
+            value={filters.eligibility_scope || 'india_eligible_only'}
+            onChange={(e) =>
+              onFilterChange({
+                eligibility_scope: e.target.value as IndiaEligibilityScope,
+                page: 1,
+              })
+            }
+            className="w-full h-8 rounded-md border border-input bg-background px-2.5 py-1 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <option value="india_eligible_only">Verified India-Eligible (Default)</option>
+            <option value="include_unverified">Include Unverified Listings</option>
+            <option value="unverified_only">Unverified Eligibility Only</option>
+          </select>
         </div>
       </div>
 

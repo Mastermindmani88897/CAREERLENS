@@ -29,7 +29,7 @@ from app.core.cache import (
     make_matches_list_key,
 )
 from app.db.session import get_db
-from app.models.enums import EligibilityStatus
+from app.models.enums import EligibilityStatus, IndiaEligibilityScope
 from app.models.opportunity import Opportunity
 from app.models.tracking import Match
 from app.models.user import User
@@ -40,6 +40,7 @@ from app.schemas.matching import (
     MatchSummaryResponse,
     MatchTriggerRequest,
 )
+from app.services.india_eligibility_classifier import build_india_eligibility_clauses
 from app.services.matching_service import compute_and_persist_match
 from app.services.profile_service import get_profile_by_user_id
 
@@ -179,7 +180,14 @@ async def evaluate_matches(
         stmt = (
             select(Opportunity)
             .options(selectinload(Opportunity.skills))
-            .where(Opportunity.is_active.is_(True))
+            .where(
+                Opportunity.is_active.is_(True),
+                *build_india_eligibility_clauses(
+                    Opportunity,
+                    india_only=True,
+                    eligibility_scope=IndiaEligibilityScope.INDIA_ELIGIBLE_ONLY,
+                ),
+            )
             .order_by(Opportunity.created_at.desc())
             .limit(limit)
         )

@@ -29,6 +29,7 @@ from app.db.base import Base
 from app.models.enums import (
     EducationLevel,
     EmploymentType,
+    IndiaEligibilityStatus,
     OpportunitySource,
     OpportunityType,
     WorkMode,
@@ -64,6 +65,14 @@ class Opportunity(Base):
         Index("opportunities_active_created_idx", "is_active", text("created_at DESC")),
         Index("opportunities_last_seen_idx", "last_seen_at"),
         Index("opportunities_event_start_idx", "event_start_time"),
+        Index("opportunities_india_eligible_idx", "india_eligible"),
+        Index("opportunities_india_eligibility_status_idx", "india_eligibility_status"),
+        Index(
+            "opportunities_active_india_idx",
+            "is_active",
+            "india_eligible",
+            text("created_at DESC"),
+        ),
         Index(
             "opportunities_job_embedding_hnsw_idx",
             "job_embedding",
@@ -135,6 +144,46 @@ class Opportunity(Base):
         nullable=True,
     )
     location_country: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+    )
+    eligible_countries: Mapped[list[str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
+    excluded_countries: Mapped[list[str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
+    work_location: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+    remote_scope: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+    india_eligible: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
+    india_eligibility_status: Mapped[str] = mapped_column(
+        String(40),
+        nullable=False,
+        default=IndiaEligibilityStatus.ELIGIBILITY_UNKNOWN.value,
+        server_default=IndiaEligibilityStatus.ELIGIBILITY_UNKNOWN.value,
+    )
+    eligibility_evidence: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+    eligibility_source: Mapped[str | None] = mapped_column(
         String(100),
         nullable=True,
     )

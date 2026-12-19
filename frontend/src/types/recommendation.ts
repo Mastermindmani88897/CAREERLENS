@@ -10,6 +10,8 @@ import type { EligibilityStatus } from '@/types/matching'
 import type {
   EducationLevel,
   EmploymentType,
+  IndiaEligibilityScope,
+  IndiaEligibilityStatus,
   OpportunityType,
   WorkMode,
 } from '@/types/opportunity'
@@ -30,6 +32,14 @@ export interface SemanticOpportunityItem {
   location_city: string | null
   location_state: string | null
   location_country: string | null
+  eligible_countries?: string[]
+  excluded_countries?: string[]
+  work_location?: string | null
+  remote_scope?: string | null
+  india_eligible?: boolean
+  india_eligibility_status?: IndiaEligibilityStatus
+  eligibility_evidence?: string | null
+  eligibility_source?: string | null
   salary_min: number | null
   salary_max: number | null
   salary_currency: string | null
@@ -79,4 +89,6 @@ export interface RecommendationFilterParams {
   work_mode?: WorkMode | ''
   employment_type?: EmploymentType | ''
   location?: string
+  india_only?: boolean
+  eligibility_scope?: IndiaEligibilityScope | ''
 }

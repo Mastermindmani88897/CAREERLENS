@@ -103,6 +103,8 @@ async def _seed_multi_category_opportunities(
         source=OpportunitySource.API,
         source_id=f"p32-py-job-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     react_job = Opportunity(
         title="Senior React TypeScript Frontend Engineer",
@@ -117,6 +119,8 @@ async def _seed_multi_category_opportunities(
         source=OpportunitySource.API,
         source_id=f"p32-react-job-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     react_intern = Opportunity(
         title="React Frontend Intern",
@@ -131,6 +135,8 @@ async def _seed_multi_category_opportunities(
         source=OpportunitySource.API,
         source_id=f"p32-react-intern-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     ai_hack = Opportunity(
         title="Full-Stack UI Hackathon",
@@ -145,6 +151,8 @@ async def _seed_multi_category_opportunities(
         source=OpportunitySource.API,
         source_id=f"p32-hack-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     contest = Opportunity(
         title="Codeforces Round 999",
@@ -159,6 +167,8 @@ async def _seed_multi_category_opportunities(
         source=OpportunitySource.API,
         source_id=f"p32-cf-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     db_session.add_all([py_job, react_job, react_intern, ai_hack, contest])
     await db_session.commit()

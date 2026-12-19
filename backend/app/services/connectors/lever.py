@@ -201,6 +201,7 @@ def _parse_posting(posting: dict[str, Any], company_slug: str) -> RawOpportunity
         "workplace_type": posting.get("workplaceType"),
         "department": categories.get("department") if isinstance(categories, dict) else None,
         "team": categories.get("team") if isinstance(categories, dict) else None,
+        "raw_location": loc_str.strip() or None,
     }
 
     return RawOpportunityRow(

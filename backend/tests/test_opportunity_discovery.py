@@ -31,6 +31,8 @@ async def test_list_opportunities_public_access_no_auth(
         work_mode=WorkMode.REMOTE,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     db_session.add(opp)
     await db_session.commit()
@@ -58,6 +60,8 @@ async def test_list_opportunities_strictly_active_by_default(
         work_mode=WorkMode.REMOTE,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     inactive_opp = Opportunity(
         title="Inactive Hidden Listing",
@@ -96,6 +100,8 @@ async def test_keyword_search_matches_title_company_description_location(
         location_city="Seattle",
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     opp2 = Opportunity(
         title="Frontend Architect",
@@ -107,6 +113,8 @@ async def test_keyword_search_matches_title_company_description_location(
         location_city="Austin",
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     db_session.add_all([opp1, opp2])
     await db_session.commit()
@@ -148,6 +156,8 @@ async def test_keyword_search_matches_relational_skill_name(
         work_mode=WorkMode.REMOTE,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     db_session.add(opp)
     await db_session.flush()
@@ -189,6 +199,8 @@ async def test_experience_range_interval_overlap(
         max_experience_years=3,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     opp_b = Opportunity(
         title="Mid-Senior Developer B",
@@ -201,6 +213,8 @@ async def test_experience_range_interval_overlap(
         max_experience_years=7,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     opp_c = Opportunity(
         title="Staff Architect C",
@@ -213,6 +227,8 @@ async def test_experience_range_interval_overlap(
         max_experience_years=None,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     opp_d = Opportunity(
         title="New Grad D",
@@ -225,6 +241,8 @@ async def test_experience_range_interval_overlap(
         max_experience_years=2,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     db_session.add_all([opp_a, opp_b, opp_c, opp_d])
     await db_session.commit()
@@ -264,6 +282,8 @@ async def test_filter_by_opportunity_type(
         work_mode=WorkMode.REMOTE,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     internship = Opportunity(
         title="Summer AI Research Intern",
@@ -274,6 +294,8 @@ async def test_filter_by_opportunity_type(
         work_mode=WorkMode.REMOTE,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     hackathon = Opportunity(
         title="Global GenAI Hackathon 2026",
@@ -284,6 +306,8 @@ async def test_filter_by_opportunity_type(
         work_mode=WorkMode.REMOTE,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     db_session.add_all([job, internship, hackathon])
     await db_session.commit()
@@ -321,6 +345,8 @@ async def test_sorting_options(
         application_deadline=today + timedelta(days=30),
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     opp2 = Opportunity(
         title=f"Zulu SortProject {run_id}",
@@ -332,6 +358,8 @@ async def test_sorting_options(
         application_deadline=today + timedelta(days=5),
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     db_session.add_all([opp1, opp2])
     await db_session.commit()
@@ -370,6 +398,8 @@ async def test_get_opportunity_detail_with_skills_and_404(
         job_url="https://skyscale.example.com/apply/123",
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     db_session.add(opp)
     await db_session.flush()

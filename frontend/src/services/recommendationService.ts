@@ -71,6 +71,8 @@ export async function getRecommendations(
   if (params.work_mode) query.set('work_mode', params.work_mode)
   if (params.employment_type) query.set('employment_type', params.employment_type)
   if (params.location && params.location.trim()) query.set('location', params.location.trim())
+  if (params.india_only !== undefined) query.set('india_only', String(params.india_only))
+  if (params.eligibility_scope) query.set('eligibility_scope', params.eligibility_scope)
 
   const authToken = token || localStorage.getItem('access_token')
   const headers: Record<string, string> = {

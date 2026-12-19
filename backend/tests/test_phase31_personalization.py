@@ -68,6 +68,8 @@ async def _seed_distinct_opportunities(
         source=OpportunitySource.API,
         source_id=f"py-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     react_opp = Opportunity(
         title="Frontend React TypeScript Engineer",
@@ -85,6 +87,8 @@ async def _seed_distinct_opportunities(
         source=OpportunitySource.API,
         source_id=f"react-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     translator_opp = Opportunity(
         title="Financial Document Translator",
@@ -102,6 +106,8 @@ async def _seed_distinct_opportunities(
         source=OpportunitySource.API,
         source_id=f"trans-{tag}",
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     db_session.add_all([python_opp, react_opp, translator_opp])
     await db_session.commit()

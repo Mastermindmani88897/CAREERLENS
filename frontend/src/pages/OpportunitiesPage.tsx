@@ -42,6 +42,7 @@ export function OpportunitiesPage() {
     min_experience_years: '',
     max_experience_years: '',
     keyword: '',
+    eligibility_scope: 'india_eligible_only',
   })
 
   // Debounced search / filter fetch
@@ -101,6 +102,7 @@ export function OpportunitiesPage() {
       min_experience_years: '',
       max_experience_years: '',
       keyword: '',
+      eligibility_scope: 'india_eligible_only',
     })
   }
 
@@ -143,7 +145,7 @@ export function OpportunitiesPage() {
             </h1>
           </div>
           <p className="text-sm text-muted-foreground">
-            Explore curated jobs, internships, hackathons, and coding contests tailored for software and tech talent.
+            Explore curated India-eligible jobs, internships, hackathons, and coding contests open to candidates residing in India.
           </p>
         </div>
 

@@ -20,6 +20,7 @@ from app.core.config import settings
 from app.models.enums import (
     EligibilityStatus,
     EmploymentType,
+    IndiaEligibilityScope,
     OpportunitySource,
     OpportunityType,
     WorkMode,
@@ -36,6 +37,7 @@ from app.services.embeddings import (
     is_candidate_embedding_stale,
 )
 from app.services.embeddings.text_normalizer import build_candidate_embedding_text
+from app.services.india_eligibility_classifier import build_india_eligibility_clauses
 from app.services.matching_service import compute_hybrid_match
 from app.services.opportunity_skill_normalizer import normalize_skill_name
 from app.services.personalization_service import (
@@ -110,6 +112,8 @@ async def get_semantic_recommendations(
     work_mode: WorkMode | None = None,
     employment_type: EmploymentType | None = None,
     location: str | None = None,
+    india_only: bool = True,
+    eligibility_scope: IndiaEligibilityScope | None = None,
 ) -> RecommendationListResponse:
     """
     Retrieve active opportunities ordered by raw cosine similarity to the candidate's profile.
@@ -202,6 +206,10 @@ async def get_semantic_recommendations(
     p_state = get_personalization_state(profile.id)
     effective_status = p_state.status if p_state.status != "idle" else "completed"
 
+    effective_scope = eligibility_scope or (
+        IndiaEligibilityScope.INDIA_ELIGIBLE_ONLY if india_only else IndiaEligibilityScope.ALL
+    )
+
     cache_params = {
         "page": page,
         "page_size": page_size,
@@ -209,6 +217,7 @@ async def get_semantic_recommendations(
         "work_mode": work_mode.value if work_mode else None,
         "employment_type": employment_type.value if employment_type else None,
         "location": location.strip() if location else None,
+        "eligibility_scope": effective_scope.value,
         "profile_fingerprint": profile_fingerprint,
     }
     cache_key = make_recommendations_key(profile.id, cache_params)
@@ -248,6 +257,11 @@ async def get_semantic_recommendations(
     filters = [
         Opportunity.is_active.is_(True),
         Opportunity.job_embedding.is_not(None),
+        *build_india_eligibility_clauses(
+            Opportunity,
+            india_only=india_only,
+            eligibility_scope=effective_scope,
+        ),
     ]
 
     if opportunity_type is not None:
@@ -266,6 +280,7 @@ async def get_semantic_recommendations(
                 Opportunity.location_city.ilike(loc_term),
                 Opportunity.location_state.ilike(loc_term),
                 Opportunity.location_country.ilike(loc_term),
+                Opportunity.work_location.ilike(loc_term),
             )
         )
 

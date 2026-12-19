@@ -97,6 +97,8 @@ async def test_authenticated_retrieval_success(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=vec_candidate,
         embedding_updated_at=fresh_timestamp(),
     )
@@ -159,6 +161,8 @@ async def test_controlled_vector_ordering_and_raw_similarity_range(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=make_unit_vector(0, sign=1.0),
         embedding_updated_at=fresh_timestamp(),
     )
@@ -172,6 +176,8 @@ async def test_controlled_vector_ordering_and_raw_similarity_range(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=make_unit_vector(1, sign=1.0),
         embedding_updated_at=fresh_timestamp(),
     )
@@ -185,6 +191,8 @@ async def test_controlled_vector_ordering_and_raw_similarity_range(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=make_unit_vector(0, sign=-1.0),
         embedding_updated_at=fresh_timestamp(),
     )
@@ -337,6 +345,8 @@ async def test_missing_candidate_embedding_regenerates_on_demand(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=make_unit_vector(0),
         embedding_updated_at=fresh_timestamp(),
     )
@@ -407,6 +417,8 @@ async def test_stale_candidate_embedding_triggers_regeneration(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=make_unit_vector(0),
         embedding_updated_at=fresh_timestamp(),
     )
@@ -497,6 +509,8 @@ async def test_failed_regeneration_preserves_prior_valid_vector(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=valid_prior_vector,
         embedding_updated_at=fresh_timestamp(),
     )
@@ -554,6 +568,8 @@ async def test_null_opportunity_embeddings_excluded(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=make_unit_vector(3),
         embedding_updated_at=fresh_timestamp(),
     )
@@ -567,6 +583,8 @@ async def test_null_opportunity_embeddings_excluded(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=None,
         embedding_updated_at=None,
     )
@@ -620,6 +638,8 @@ async def test_inactive_opportunities_excluded(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=vec,
         embedding_updated_at=fresh_timestamp(),
     )
@@ -691,6 +711,8 @@ async def test_deterministic_tie_breaking(
         source=OpportunitySource.MANUAL,
         posted_date=date(2026, 10, 10),
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=shared_vec,
         embedding_updated_at=fresh_timestamp(),
     )
@@ -706,6 +728,8 @@ async def test_deterministic_tie_breaking(
         source=OpportunitySource.MANUAL,
         posted_date=date(2026, 10, 1),
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=shared_vec,
         embedding_updated_at=fresh_timestamp(),
     )
@@ -761,6 +785,8 @@ async def test_pagination_and_bounds_validation(
             location_city=loc_city,
             source=OpportunitySource.MANUAL,
             is_active=True,
+            india_eligible=True,
+            india_eligibility_status="india_eligible_verified",
             job_embedding=vec,
             embedding_updated_at=fresh_timestamp(),
         )
@@ -839,6 +865,8 @@ async def test_opportunity_type_filters(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=vec,
         embedding_updated_at=fresh_timestamp(),
     )
@@ -852,6 +880,8 @@ async def test_opportunity_type_filters(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=vec,
         embedding_updated_at=fresh_timestamp(),
     )
@@ -865,6 +895,8 @@ async def test_opportunity_type_filters(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=vec,
         embedding_updated_at=fresh_timestamp(),
     )
@@ -930,6 +962,8 @@ async def test_work_mode_employment_type_and_location_filters(
         location_country="India",
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=vec,
         embedding_updated_at=fresh_timestamp(),
     )
@@ -944,6 +978,8 @@ async def test_work_mode_employment_type_and_location_filters(
         location_country="India",
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=vec,
         embedding_updated_at=fresh_timestamp(),
     )
@@ -1010,6 +1046,8 @@ async def test_cross_user_isolation(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=make_unit_vector(0),
         embedding_updated_at=fresh_timestamp(),
     )
@@ -1023,6 +1061,8 @@ async def test_cross_user_isolation(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=make_unit_vector(1),
         embedding_updated_at=fresh_timestamp(),
     )
@@ -1099,6 +1139,8 @@ async def test_vector_fields_absent_from_api_responses(
         location_city=loc_city,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
         job_embedding=vec,
         embedding_updated_at=fresh_timestamp(),
     )
@@ -1169,6 +1211,8 @@ async def test_existing_opportunity_discovery_unaffected(
         work_mode=WorkMode.REMOTE,
         source=OpportunitySource.MANUAL,
         is_active=True,
+        india_eligible=True,
+        india_eligibility_status="india_eligible_verified",
     )
     db_session.add(opp)
     await db_session.commit()

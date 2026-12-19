@@ -13,6 +13,7 @@ import {
   MapPin,
 } from 'lucide-react'
 
+import { IndiaEligibilityBadge } from '@/components/opportunities/IndiaEligibilityBadge'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import type { Opportunity } from '@/types/opportunity'
@@ -44,13 +45,16 @@ export function OpportunityCard({ opportunity }: OpportunityCardProps) {
   }
 
   // Format location
-  const locationText = [
-    opportunity.location_city,
-    opportunity.location_state,
-    opportunity.location_country,
-  ]
-    .filter(Boolean)
-    .join(', ')
+  const locationText =
+    [
+      opportunity.location_city,
+      opportunity.location_state,
+      opportunity.location_country,
+    ]
+      .filter(Boolean)
+      .join(', ') ||
+    opportunity.work_location ||
+    ''
 
   // Format experience requirement
   const formatExperience = () => {
@@ -97,6 +101,13 @@ export function OpportunityCard({ opportunity }: OpportunityCardProps) {
                   {opportunity.employment_type}
                 </Badge>
               )}
+              <IndiaEligibilityBadge
+                status={opportunity.india_eligibility_status}
+                indiaEligible={opportunity.india_eligible}
+                workMode={opportunity.work_mode}
+                remoteScope={opportunity.remote_scope}
+                evidence={opportunity.eligibility_evidence}
+              />
             </div>
             <CardTitle className="text-lg font-bold line-clamp-1">
               <Link

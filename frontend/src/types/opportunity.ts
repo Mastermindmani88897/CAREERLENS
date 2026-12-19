@@ -7,6 +7,15 @@ export type OpportunityType = 'job' | 'internship' | 'hackathon' | 'coding_conte
 export type WorkMode = 'remote' | 'hybrid' | 'onsite' | 'any'
 export type EmploymentType = 'fulltime' | 'parttime' | 'internship' | 'contract' | 'any'
 export type EducationLevel = 'none' | 'diploma' | 'bachelor' | 'master' | 'phd' | 'any'
+export type IndiaEligibilityStatus =
+  | 'india_eligible_verified'
+  | 'india_ineligible_verified'
+  | 'eligibility_unknown'
+export type IndiaEligibilityScope =
+  | 'india_eligible_only'
+  | 'include_unverified'
+  | 'unverified_only'
+  | 'all'
 
 export type OpportunitySortBy =
   | 'newest'
@@ -33,6 +42,14 @@ export interface Opportunity {
   location_city: string | null
   location_state: string | null
   location_country: string | null
+  eligible_countries?: string[]
+  excluded_countries?: string[]
+  work_location?: string | null
+  remote_scope?: string | null
+  india_eligible?: boolean
+  india_eligibility_status?: IndiaEligibilityStatus
+  eligibility_evidence?: string | null
+  eligibility_source?: string | null
   salary_min: number | null
   salary_max: number | null
   salary_currency: string | null
@@ -72,5 +89,7 @@ export interface OpportunityFilterParams {
   min_experience_years?: number | ''
   max_experience_years?: number | ''
   keyword?: string
+  india_only?: boolean
+  eligibility_scope?: IndiaEligibilityScope | ''
   sort_by?: OpportunitySortBy
 }
