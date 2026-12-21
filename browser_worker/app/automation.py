@@ -247,6 +247,48 @@ def _is_valid_resume_bytes(filename: str, data: bytes) -> str | None:
     return None
 
 
+def _is_target_closed_error(exc: BaseException) -> bool:
+    """Return True when an exception indicates a closed Playwright page, context, or browser."""
+    if type(exc).__name__ == "TargetClosedError":
+        return True
+    msg = str(exc).lower()
+    return (
+        "target page, context or browser has been closed" in msg
+        or "target closed" in msg
+        or "browser has been closed" in msg
+    )
+
+
+def _is_session_alive(sess: ActiveBrowserSession | None) -> bool:
+    """Verify the underlying Playwright browser is connected and page is still open."""
+    if sess is None or sess.browser is None or sess.page is None:
+        return False
+    try:
+        is_connected = getattr(sess.browser, "is_connected", None)
+        if callable(is_connected) and not is_connected():
+            return False
+    except Exception:
+        return False
+    try:
+        is_closed = getattr(sess.page, "is_closed", None)
+        if callable(is_closed) and is_closed():
+            return False
+    except Exception:
+        return False
+    return True
+
+
+async def _safe_route_call(coro: Any, action_name: str) -> None:
+    """Await a Playwright route action while tolerating page-closure races cleanly."""
+    try:
+        await coro
+    except Exception as exc:
+        if _is_target_closed_error(exc):
+            logger.debug("[worker.ssrf] Ignored %s on closed target.", action_name)
+            return
+        logger.debug("[worker.ssrf] Route %s failed (%s).", action_name, type(exc).__name__)
+
+
 class WorkerSessionManager:
     """Enforces single active Playwright Chromium session lifecycle cleanly."""
 
@@ -254,18 +296,25 @@ class WorkerSessionManager:
         self._lock = asyncio.Lock()
         self._active: ActiveBrowserSession | None = None
 
+    async def _clear_active_session(self) -> None:
+        """Idempotently close and clear the active browser session reference."""
+        active = self._active
+        self._active = None
+        if active is not None:
+            await active.close()
+
     def get_active_session_id(self) -> str | None:
         if self._active is None:
             return None
         if datetime.now(UTC) > self._active.expires_at:
             return None
+        if not _is_session_alive(self._active):
+            return None
         return self._active.session_id
 
     async def shutdown(self) -> None:
         async with self._lock:
-            if self._active is not None:
-                await self._active.close()
-                self._active = None
+            await self._clear_active_session()
 
     async def close_session(self, session_id: str) -> bool:
         async with self._lock:
@@ -273,8 +322,7 @@ class WorkerSessionManager:
                 return False
             if self._active.session_id != session_id:
                 return False
-            await self._active.close()
-            self._active = None
+            await self._clear_active_session()
             return True
 
     async def _validate_open_page_url(self, sess: ActiveBrowserSession) -> None:
@@ -307,19 +355,38 @@ class WorkerSessionManager:
 
         if self._active is not None:
             if datetime.now(UTC) > self._active.expires_at:
-                await self._active.close()
-                self._active = None
+                logger.info(
+                    "[worker.session] Expired browser session %s; closing before relaunch.",
+                    self._active.session_id,
+                )
+                await self._clear_active_session()
+            elif not _is_session_alive(self._active):
+                logger.warning(
+                    "[worker.session] Stale/closed browser session %s detected; "
+                    "clearing before relaunch.",
+                    self._active.session_id,
+                )
+                await self._clear_active_session()
             elif self._active.session_id != session_id:
                 raise ActiveApplicationConflictError(self._active.session_id)
             else:
-                if navigate_if_needed and self._active.page.url == "about:blank":
-                    await self._active.page.goto(
-                        canonical,
-                        wait_until="domcontentloaded",
-                        timeout=worker_settings.WORKER_NAVIGATION_TIMEOUT_MS,
+                try:
+                    if navigate_if_needed and self._active.page.url == "about:blank":
+                        await self._active.page.goto(
+                            canonical,
+                            wait_until="domcontentloaded",
+                            timeout=worker_settings.WORKER_NAVIGATION_TIMEOUT_MS,
+                        )
+                    await self._validate_open_page_url(self._active)
+                    return self._active
+                except Exception as exc:
+                    if not _is_target_closed_error(exc):
+                        raise
+                    logger.warning(
+                        "[worker.session] Active session %s closed during reuse; relaunching.",
+                        self._active.session_id,
                     )
-                await self._validate_open_page_url(self._active)
-                return self._active
+                    await self._clear_active_session()
 
         from playwright.async_api import async_playwright
 
@@ -339,12 +406,12 @@ class WorkerSessionManager:
             async def _route_guard(route: Any) -> None:
                 req = route.request
                 if req.resource_type in _BLOCKED_RESOURCE_TYPES:
-                    await route.abort("blockedbyclient")
+                    await _safe_route_call(route.abort("blockedbyclient"), "abort")
                     return
                 req_url = req.url.strip()
                 lower = req_url.lower()
                 if lower == "about:blank" or lower.startswith(("data:", "blob:")):
-                    await route.continue_()
+                    await _safe_route_call(route.continue_(), "continue")
                     return
                 is_nav = bool(req.is_navigation_request())
                 try:
@@ -363,7 +430,7 @@ class WorkerSessionManager:
                     )
                     if is_nav and not nav_block_reason:
                         nav_block_reason.append(str(exc))
-                    await route.abort("blockedbyclient")
+                    await _safe_route_call(route.abort("blockedbyclient"), "abort")
                     return
 
                 # Fetch without auto-following redirects so 30x Location targets are SSRF-validated
@@ -371,8 +438,11 @@ class WorkerSessionManager:
                 try:
                     resp = await route.fetch(max_redirects=0)
                 except Exception as exc:
+                    if _is_target_closed_error(exc):
+                        logger.debug("[worker.ssrf] Route fetch skipped on closed target.")
+                        return
                     logger.debug("[worker.ssrf] Route fetch aborted (%s)", type(exc).__name__)
-                    await route.abort("failed")
+                    await _safe_route_call(route.abort("failed"), "abort")
                     return
 
                 if resp.status in (301, 302, 303, 307, 308):
@@ -381,7 +451,7 @@ class WorkerSessionManager:
                         msg = "Excessive portal HTTP redirects aborted."
                         if is_nav and not nav_block_reason:
                             nav_block_reason.append(msg)
-                        await route.abort("blockedbyclient")
+                        await _safe_route_call(route.abort("blockedbyclient"), "abort")
                         return
                     loc_header = resp.headers.get("location") or resp.headers.get("Location")
                     if loc_header:
@@ -403,10 +473,10 @@ class WorkerSessionManager:
                             )
                             if is_nav and not nav_block_reason:
                                 nav_block_reason.append(f"Blocked unsafe redirect: {exc}")
-                            await route.abort("blockedbyclient")
+                            await _safe_route_call(route.abort("blockedbyclient"), "abort")
                             return
 
-                await route.fulfill(response=resp)
+                await _safe_route_call(route.fulfill(response=resp), "fulfill")
 
             await context.route("**/*", _route_guard)
             page = await context.new_page()
@@ -446,11 +516,16 @@ class WorkerSessionManager:
             self._active = sess
             return sess
         except Exception:
-            if context is not None:
-                await context.close()
-            if browser is not None:
-                await browser.close()
-            await pw.stop()
+            for target in (context, browser):
+                if target is not None:
+                    try:
+                        await target.close()
+                    except Exception:
+                        pass
+            try:
+                await pw.stop()
+            except Exception:
+                pass
             raise
 
     async def _detect_barrier(self, page: Any) -> tuple[bool, str | None]:
@@ -526,10 +601,18 @@ class WorkerSessionManager:
                     session_kept_open=req.open_interactive,
                     message=msg,
                 )
+            except Exception as exc:
+                if _is_target_closed_error(exc):
+                    logger.warning(
+                        "[worker.session] Target closed during inspect for session %s; "
+                        "clearing stale reference.",
+                        req.session_id,
+                    )
+                    await self._clear_active_session()
+                raise
             finally:
                 if not req.open_interactive and self._active is not None:
-                    await self._active.close()
-                    self._active = None
+                    await self._clear_active_session()
 
     async def fill(self, req: WorkerFillRequest) -> WorkerFillResponse:
         async with self._lock:

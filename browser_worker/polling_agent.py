@@ -16,6 +16,7 @@ import logging
 import os
 import random
 import socket
+import traceback
 from typing import Any
 from urllib.parse import urlparse
 
@@ -40,6 +41,17 @@ except ImportError:
     )
 
 logger = logging.getLogger("careerlens.polling_agent")
+
+
+def _format_sanitized_traceback(exc: BaseException) -> str:
+    """
+    Format exception class and stack frame locations WITHOUT exception message text
+    so candidate PII, form values, resume content, URLs, or secrets are never logged.
+    """
+    frames = "".join(traceback.format_tb(exc.__traceback__)).strip()
+    if frames:
+        return f"{type(exc).__name__}\n{frames}"
+    return type(exc).__name__
 
 
 def validate_backend_poll_url(raw_url: str) -> str:
@@ -194,7 +206,7 @@ async def _execute_claimed_job(
             "[polling] Job %s (%s) raised %s",
             job_id,
             job_type,
-            type(exc).__name__,
+            _format_sanitized_traceback(exc),
         )
         payload["success"] = False
         payload["error_message"] = f"Browser automation error ({type(exc).__name__})."
