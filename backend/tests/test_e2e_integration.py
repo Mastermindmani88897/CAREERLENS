@@ -26,6 +26,7 @@ from app.models.enums import (
     EducationLevel,
     EligibilityStatus,
     EmploymentType,
+    IndiaEligibilityStatus,
     WorkMode,
 )
 from app.models.opportunity import Opportunity
@@ -193,11 +194,11 @@ class TestE2EMatchingWorkflow:
             db_session,
             user_id=user.id,
             full_name="Jane Architect",
-            location_city="San Francisco",
-            location_country="USA",
+            location_city="Bengaluru",
+            location_country="India",
         )
 
-        # Create active opportunity
+        # Create active verified India-eligible opportunity
         opp = Opportunity(
             title="Senior Python Cloud Engineer",
             company="Enterprise Nexus",
@@ -209,9 +210,19 @@ class TestE2EMatchingWorkflow:
             required_education_level=EducationLevel.BACHELOR,
             work_mode=WorkMode.HYBRID,
             employment_type=EmploymentType.FULLTIME,
-            location_city="San Francisco",
-            location_state="CA",
-            location_country="USA",
+            location_city="Bengaluru",
+            location_state="Karnataka",
+            location_country="India",
+            eligible_countries=["IN"],
+            excluded_countries=[],
+            work_location="Bengaluru, Karnataka, India",
+            remote_scope="onsite_or_hybrid",
+            india_eligible=True,
+            india_eligibility_status=IndiaEligibilityStatus.INDIA_ELIGIBLE_VERIFIED.value,
+            eligibility_evidence=(
+                "Explicit India location/eligibility detected (Bengaluru, Karnataka, India)."
+            ),
+            eligibility_source="location_country",
             source="manual",
             source_id=f"e2e_opp_{uuid.uuid4().hex[:8]}",
             is_active=True,

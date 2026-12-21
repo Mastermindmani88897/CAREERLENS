@@ -12,7 +12,13 @@ from httpx import ASGITransport, AsyncClient
 
 from app.db.session import async_session_factory
 from app.main import app
-from app.models.enums import EmploymentType, OpportunitySource, OpportunityType, WorkMode
+from app.models.enums import (
+    EmploymentType,
+    IndiaEligibilityStatus,
+    OpportunitySource,
+    OpportunityType,
+    WorkMode,
+)
 from app.models.opportunity import Opportunity, OpportunitySkill
 from tests.helpers.auth import create_authenticated_headers, create_test_user
 
@@ -120,18 +126,38 @@ async def test_list_opportunities_with_filtering_and_pagination(async_api_client
             opportunity_type=OpportunityType.JOB,
             title=f"Backend Lead {unique_suffix}",
             company="Filter Co",
-            description="Backend role description.",
+            description="Backend role description open to candidates residing in India.",
             work_mode=WorkMode.REMOTE,
             employment_type=EmploymentType.FULLTIME,
+            location_country="India",
+            eligible_countries=["IN"],
+            excluded_countries=[],
+            work_location="Remote (India)",
+            remote_scope="india",
+            india_eligible=True,
+            india_eligibility_status=IndiaEligibilityStatus.INDIA_ELIGIBLE_VERIFIED.value,
+            eligibility_evidence="Remote position explicitly open to India.",
+            eligibility_source="location_country",
             source=OpportunitySource.SYNTHETIC,
         )
         opp_hack = Opportunity(
             opportunity_type=OpportunityType.HACKATHON,
             title=f"AI Codeathon {unique_suffix}",
             company="Hack Org",
-            description="Hackathon challenge.",
+            description="Global online hackathon challenge open worldwide including India.",
             work_mode=WorkMode.REMOTE,
             employment_type=EmploymentType.ANY,
+            location_country="Worldwide",
+            eligible_countries=["GLOBAL"],
+            excluded_countries=[],
+            work_location="Online (Worldwide)",
+            remote_scope="global",
+            india_eligible=True,
+            india_eligibility_status=IndiaEligibilityStatus.INDIA_ELIGIBLE_VERIFIED.value,
+            eligibility_evidence=(
+                "Worldwide/global eligibility includes candidates residing in India."
+            ),
+            eligibility_source="location_country",
             source=OpportunitySource.SYNTHETIC,
         )
         session.add_all([opp_job, opp_hack])
