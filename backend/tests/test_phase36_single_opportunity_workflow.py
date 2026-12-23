@@ -105,6 +105,7 @@ _GREENHOUSE_HTML = """<!doctype html>
 
     <label for="resume">Resume / CV *</label>
     <input id="resume" name="resume" type="file" accept=".pdf,.docx" required />
+    <div id="resume_upload_status"></div>
 
     <label for="work_auth">Are you legally authorized to work? *</label>
     <input id="work_auth" name="work_auth" type="text" required />
@@ -117,6 +118,18 @@ _GREENHOUSE_HTML = """<!doctype html>
     <button id="submit_app" type="submit">Submit Application</button>
   </form>
   <script>
+    (function () {
+      var resInput = document.getElementById('resume');
+      var resStatus = document.getElementById('resume_upload_status');
+      if (resInput && resStatus) {
+        resInput.addEventListener('change', function () {
+          resStatus.textContent =
+            resInput.files && resInput.files.length > 0
+              ? 'Uploaded: ' + resInput.files[0].name
+              : '';
+        });
+      }
+    })();
     document.getElementById('application_form').addEventListener('submit', function (e) {
       e.preventDefault();
       var workAuth = document.getElementById('work_auth').value.trim();
@@ -160,8 +173,23 @@ _LEVER_HTML = """<!doctype html>
     <input id="lever_location" name="location" type="text" />
     <label for="lever_resume">Resume *</label>
     <input id="lever_resume" name="resume" type="file" accept=".pdf" required />
+    <div id="lever_resume_status"></div>
     <button type="submit">Submit application</button>
   </form>
+  <script>
+    (function () {
+      var lvInput = document.getElementById('lever_resume');
+      var lvStatus = document.getElementById('lever_resume_status');
+      if (lvInput && lvStatus) {
+        lvInput.addEventListener('change', function () {
+          lvStatus.textContent =
+            lvInput.files && lvInput.files.length > 0
+              ? 'Uploaded: ' + lvInput.files[0].name
+              : '';
+        });
+      }
+    })();
+  </script>
 </body>
 </html>
 """
