@@ -29,6 +29,9 @@ from app.services.autofill.exceptions import (
 # Pre-compiled carrier-grade NAT network (100.64.0.0/10)
 _CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 
+# RFC 6052 well-known NAT64 prefix (64:ff9b::/96)
+_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
+
 # Pre-compiled regex for suspicious control characters
 _CONTROL_CHAR_REGEX = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -44,9 +47,13 @@ def is_prohibited_ip(ip_str: str) -> bool:
     except ValueError:
         return True  # Invalid IP representation is treated as prohibited
 
-    # Unwrap IPv4-mapped IPv6 address (e.g. ::ffff:127.0.0.1)
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    # Unwrap IPv4-mapped IPv6 (::ffff:127.0.0.1) and RFC 6052 NAT64 (64:ff9b::/96) addresses
+    # so all SSRF checks apply to the underlying IPv4 destination.
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip in _NAT64_WELL_KNOWN:
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
 
     if (
         ip.is_loopback

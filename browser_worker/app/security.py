@@ -15,6 +15,7 @@ from .config import worker_settings
 
 _bearer = HTTPBearer(auto_error=False)
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
+_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
 
 
 class WorkerURLError(ValueError):
@@ -52,8 +53,12 @@ def is_prohibited_ip(ip_str: str) -> bool:
     except ValueError:
         return True
 
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip in _NAT64_WELL_KNOWN:
+            # RFC 6052 well-known NAT64 prefix: validate the embedded IPv4 against all SSRF rules.
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
 
     if (
         ip.is_loopback

@@ -450,12 +450,20 @@ async def test_ingest_and_discovery_recommendations_related_filter_india_only(
     assert unverified_ids == {f"p38-unk-{tag}"}
 
     # 3. Default Recommendations evaluate 7-factor/semantic match ONLY over India-eligible roles
-    rec_res = await async_client.get(
-        "/api/v1/recommendations/?page_size=50",
-        headers=headers,
-    )
-    assert rec_res.status_code == 200
-    rec_items = [item for item in rec_res.json()["items"] if tag in item["title"]]
+    all_rec_items = []
+    rec_page = 1
+    while True:
+        rec_res = await async_client.get(
+            f"/api/v1/recommendations/?page={rec_page}&page_size=100",
+            headers=headers,
+        )
+        assert rec_res.status_code == 200
+        rec_body = rec_res.json()
+        all_rec_items.extend(rec_body["items"])
+        if rec_page >= (rec_body.get("total_pages") or 1) or not rec_body["items"]:
+            break
+        rec_page += 1
+    rec_items = [item for item in all_rec_items if tag in item["title"]]
     rec_source_ids = {item["source_id"] for item in rec_items}
     assert f"p38-us-{tag}" not in rec_source_ids
     assert f"p38-unk-{tag}" not in rec_source_ids
