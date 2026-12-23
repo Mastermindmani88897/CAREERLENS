@@ -80,9 +80,25 @@ _MOCK_ATS_HTML = """<!doctype html>
 
     <label for="resume">Resume Attachment *</label>
     <input id="resume" name="resume" type="file" accept=".pdf,.doc,.docx" required />
+    <div id="resume_upload_status" style="margin-top:0.25rem;color:#0f766e;"></div>
 
     <button id="submit_app" type="submit">Submit Application</button>
   </form>
+  <script>
+    (function () {
+      var input = document.getElementById('resume');
+      var status = document.getElementById('resume_upload_status');
+      if (input && status) {
+        input.addEventListener('change', function () {
+          if (input.files && input.files.length > 0) {
+            status.textContent = 'Uploaded: ' + input.files[0].name;
+          } else {
+            status.textContent = '';
+          }
+        });
+      }
+    })();
+  </script>
 </body>
 </html>
 """

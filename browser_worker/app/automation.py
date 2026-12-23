@@ -239,7 +239,7 @@ class ActiveApplicationConflictError(RuntimeError):
 
 def _is_valid_resume_bytes(filename: str, data: bytes) -> str | None:
     ext = Path(filename).suffix.lower()
-    if ext not in (".pdf", ".doc", ".docx"):
+    if ext not in (".pdf", ".doc", ".docx", ".txt", ".rtf"):
         return f"Unsupported resume extension '{ext}'."
     if not data or len(data) > 10 * 1024 * 1024:
         return "Resume attachment is empty or exceeds 10 MB."
@@ -247,7 +247,42 @@ def _is_valid_resume_bytes(filename: str, data: bytes) -> str | None:
         return "Invalid PDF signature."
     if ext == ".docx" and not data.startswith(b"PK\x03\x04"):
         return "Invalid DOCX signature."
+    if ext == ".rtf" and not data.lstrip().startswith(b"{\\rtf"):
+        return "Invalid RTF signature."
+    if ext == ".txt":
+        try:
+            decoded = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return "Invalid UTF-8 text resume encoding."
+        if not decoded.strip():
+            return "Text resume attachment is empty."
     return None
+
+
+def _is_extension_accepted(ext: str, accept_attr: str | None) -> bool:
+    """Return True when the portal file input accept attribute allows this resume extension."""
+    if not accept_attr or not accept_attr.strip():
+        return True
+    ext_lower = ext.lower()
+    mime_map = {
+        ".pdf": "application/pdf",
+        ".doc": "application/msword",
+        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".txt": "text/plain",
+        ".rtf": "application/rtf",
+    }
+    expected_mime = mime_map.get(ext_lower, "")
+    tokens = [t.strip().lower() for t in accept_attr.split(",") if t.strip()]
+    if not tokens:
+        return True
+    for tok in tokens:
+        if tok == "*/*" or tok == ext_lower:
+            return True
+        if expected_mime and tok == expected_mime:
+            return True
+        if expected_mime and tok.endswith("/*") and expected_mime.startswith(tok[:-1]):
+            return True
+    return False
 
 
 def _is_target_closed_error(exc: BaseException) -> bool:
@@ -986,24 +1021,74 @@ class WorkerSessionManager:
         strategies: list[dict[str, Any]],
         label: str,
     ) -> Any | None:
-        for strat in strategies:
-            kind = strat.get("strategy")
+        # Prefer stable CSS/ID selectors over fuzzy label matching to prevent cross-field fills.
+        css_strats = [s for s in strategies if s.get("strategy") != "label"]
+        label_strats = [s for s in strategies if s.get("strategy") == "label"]
+        for strat in css_strats:
             val = str(strat.get("value") or "")
             if not val:
                 continue
             try:
-                loc = page.get_by_label(val).first if kind == "label" else page.locator(val).first
+                loc = page.locator(val).first
+                if await loc.count() > 0:
+                    return loc
+            except Exception:
+                continue
+        for strat in label_strats:
+            val = str(strat.get("value") or "")
+            if not val:
+                continue
+            try:
+                loc = page.get_by_label(val, exact=True).first
                 if await loc.count() > 0:
                     return loc
             except Exception:
                 continue
         if label:
             try:
-                loc = page.get_by_label(label).first
+                loc = page.get_by_label(label, exact=True).first
                 if await loc.count() > 0:
                     return loc
             except Exception:
                 pass
+        return None
+
+    async def _find_resume_file_input(
+        self,
+        page: Any,
+        resume: WorkerResumeAttachment,
+    ) -> Any | None:
+        """Locate the employer portal's Resume/CV file input without targeting Cover Letter."""
+        if resume.locator_strategies:
+            resolved = await self._resolve_locator(page, resume.locator_strategies, "Resume")
+            if resolved is not None:
+                return resolved
+        for selector in (
+            "input[type='file']#resume",
+            "input[type='file'][name*='resume' i]",
+            "input[type='file'][id*='resume' i]",
+            "input[type='file'][name*='cv' i]",
+            "input[type='file'][id*='cv' i]",
+        ):
+            try:
+                loc = page.locator(selector).first
+                if await loc.count() > 0:
+                    return loc
+            except Exception:
+                continue
+        all_files = page.locator("input[type='file']")
+        count = await all_files.count()
+        for idx in range(count):
+            cand = all_files.nth(idx)
+            try:
+                meta = await cand.evaluate(
+                    "el => `${el.id || ''} ${el.name || ''} "
+                    "${el.getAttribute('aria-label') || ''}`.toLowerCase()"
+                )
+            except Exception:
+                meta = ""
+            if "cover" not in (meta or ""):
+                return cand
         return None
 
     async def _attach_resume(
@@ -1012,37 +1097,143 @@ class WorkerSessionManager:
         page: Any,
         resume: WorkerResumeAttachment | None,
     ) -> tuple[str, str | None]:
-        file_loc = page.locator("input[type='file']").first
+        file_loc = page.locator("input[type='file']")
         if await file_loc.count() == 0:
             return "not_applicable", "No file upload input detected on portal."
 
         if resume is None:
-            return "skipped_missing", "No resume attachment provided."
+            return (
+                "skipped_missing",
+                "No resume attachment provided. Attach your resume manually on the portal.",
+            )
 
         try:
             raw_bytes = base64.b64decode(resume.content_base64.encode("ascii"), validate=True)
         except Exception:
-            return "failed", "Invalid base64 resume payload."
+            return (
+                "failed",
+                "Invalid base64 resume payload. Attach your resume manually on the portal.",
+            )
 
         sig_err = _is_valid_resume_bytes(resume.filename, raw_bytes)
         if sig_err:
-            return "skipped_unsupported", sig_err
+            return "skipped_unsupported", f"{sig_err} Attach a supported file manually."
+
+        target_loc = await self._find_resume_file_input(page, resume)
+        if target_loc is None:
+            return (
+                "failed",
+                "Could not locate a Resume/CV file input (skipped ambiguous or cover-letter "
+                "upload). Please attach your resume manually on the portal.",
+            )
+
+        ext = Path(resume.filename).suffix.lower()
+        try:
+            accept_attr = await target_loc.get_attribute("accept")
+        except Exception:
+            accept_attr = None
+        if not _is_extension_accepted(ext, accept_attr):
+            return (
+                "skipped_unsupported",
+                f"Portal resume input does not accept '{ext}' (accepted: {accept_attr}). "
+                "Please attach a supported resume manually.",
+            )
 
         tmp_dir = Path(tempfile.mkdtemp(prefix="careerlens_resume_"))
         safe_name = Path(resume.filename).name
         tmp_path = tmp_dir / safe_name
         try:
             tmp_path.write_bytes(raw_bytes)
-            target_loc = (
-                await self._resolve_locator(page, resume.locator_strategies, "Resume") or file_loc
-            )
             await target_loc.set_input_files(str(tmp_path))
-            val = await target_loc.input_value()
-            if safe_name.lower() in (val or "").lower():
-                return "attached_verified", f"Attached {safe_name} cleanly."
-            return "attached", f"Uploaded {safe_name} to portal file control."
+
+            # Strictly verify attachment using BOTH:
+            # 1. DOM FileList contains the intended filename (input.files.length > 0).
+            # 2. An independent visible DOM confirmation shows the uploaded filename,
+            #    attachment chip, or remove control (never using input_value() as a substitute).
+            attached_name = ""
+            try:
+                attached_name = str(
+                    await target_loc.evaluate(
+                        "el => (el.files && el.files.length > 0 && el.files[0].name) || ''"
+                    )
+                    or ""
+                )
+            except Exception:
+                attached_name = ""
+
+            has_matching_file = bool(attached_name) and (
+                attached_name.strip().lower() == safe_name.lower()
+            )
+            if not has_matching_file:
+                return (
+                    "failed",
+                    f"Resume upload could not be verified on file input for {safe_name}. "
+                    "Please attach your resume manually on the employer portal.",
+                )
+
+            has_visible_confirmation = False
+            try:
+                has_visible_confirmation = bool(
+                    await page.evaluate(
+                        """(expectedName) => {
+                            const needle = String(expectedName || '').toLowerCase();
+                            const isVisible = (el) => {
+                                if (!el || el.nodeType !== 1) return false;
+                                const style = window.getComputedStyle(el);
+                                if (style.display === 'none' || style.visibility === 'hidden') {
+                                    return false;
+                                }
+                                const rect = el.getBoundingClientRect();
+                                return rect.width > 0 && rect.height > 0;
+                            };
+                            if (needle) {
+                                const candidates = document.querySelectorAll(
+                                    'p, span, div, li, a, strong, em, small, output, label'
+                                );
+                                for (const el of candidates) {
+                                    if (!isVisible(el)) continue;
+                                    if (el.children.length > 3) continue;
+                                    const txt = (el.textContent || '').trim().toLowerCase();
+                                    if (txt && txt.includes(needle)) {
+                                        return true;
+                                    }
+                                }
+                            }
+                            const removeSelectors = [
+                                'button[aria-label*="remove" i]',
+                                'button[aria-label*="delete" i]',
+                                '[data-testid*="resume" i] button',
+                                '[data-testid*="attachment" i]',
+                                '.file-upload__filename',
+                                '.resume-upload__filename',
+                            ];
+                            for (const sel of removeSelectors) {
+                                for (const el of document.querySelectorAll(sel)) {
+                                    if (isVisible(el)) return true;
+                                }
+                            }
+                            return false;
+                        }""",
+                        safe_name,
+                    )
+                )
+            except Exception:
+                has_visible_confirmation = False
+
+            if has_matching_file and has_visible_confirmation:
+                return "attached_verified", f"Attached and verified {safe_name}."
+
+            return (
+                "failed",
+                f"Resume file selected but no visible portal confirmation was detected "
+                f"for {safe_name}. Please verify or attach your resume manually.",
+            )
         except Exception as exc:
-            return "failed", f"Resume upload error ({type(exc).__name__})."
+            return (
+                "failed",
+                f"Resume upload error ({type(exc).__name__}). "
+                "Please attach your resume manually on the employer portal.",
+            )
         finally:
             try:
                 tmp_path.unlink(missing_ok=True)

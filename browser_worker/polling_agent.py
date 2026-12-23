@@ -179,7 +179,21 @@ async def _execute_claimed_job(
                     resume=job.get("resume"),
                 )
             )
-            payload["fill_result"] = res.model_dump()
+            fill_dict = res.model_dump()
+            unavail = job.get("resume_unavailable_reason")
+            if (
+                job.get("resume") is None
+                and unavail
+                and fill_dict.get("resume_status")
+                in (
+                    "skipped_missing",
+                    "failed",
+                )
+            ):
+                fill_dict["resume_reason"] = (
+                    f"{unavail} Please attach your resume manually on the employer portal."
+                )
+            payload["fill_result"] = fill_dict
         elif job_type == "verify_portal_submission":
             res = await session_manager.verify_portal_submission(
                 WorkerVerifyPortalRequest(

@@ -17,11 +17,22 @@ from app.models.candidate import CandidateProfile, Resume
 def derive_names(full_name: str | None) -> tuple[str, str]:
     """
     Safely split full name into first and last name components.
-    Handles single names gracefully without crashing.
+    Supports both "First Last" and "Last, First" formats and handles single
+    names gracefully without inventing a missing last name.
     """
     if not full_name:
         return "", ""
-    parts = [p.strip() for p in full_name.strip().split() if p.strip()]
+    cleaned = " ".join(full_name.strip().split())
+    if not cleaned:
+        return "", ""
+    if "," in cleaned:
+        left, right = cleaned.split(",", 1)
+        last_part = left.strip()
+        first_part = right.strip()
+        if first_part and last_part:
+            return first_part, last_part
+        return first_part or last_part, ""
+    parts = [p.strip() for p in cleaned.split() if p.strip()]
     if not parts:
         return "", ""
     if len(parts) == 1:

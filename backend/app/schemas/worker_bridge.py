@@ -56,6 +56,7 @@ class WorkerClaimedJobPayload(BaseModel):
     wait_seconds: float = 1.5
     fields: list[dict[str, Any]] = Field(default_factory=list)
     resume: dict[str, Any] | None = None
+    resume_unavailable_reason: str | None = None
 
 
 class WorkerClaimResponse(BaseModel):

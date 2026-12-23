@@ -414,6 +414,7 @@ async def _build_claim_payload(
 
     fields: list[dict[str, Any]] = []
     resume_payload: dict[str, Any] | None = None
+    resume_unavailable_reason: str | None = None
 
     if job.job_type in (WorkerJobType.FILL_PORTAL.value, WorkerJobType.APPLY_ANSWERS.value):
         fields = build_worker_fill_items(raw_fields, mappings, saved_answers)
@@ -426,17 +427,31 @@ async def _build_claim_payload(
             try:
                 fname, ftype, b64 = read_authorized_resume_base64(resume)
                 file_flds = [f for f in raw_fields if f.get("field_type") == "file"]
+                resume_flds = [
+                    f
+                    for f in file_flds
+                    if "cover"
+                    not in (
+                        f"{f.get('label') or ''} "
+                        f"{f.get('name_attr') or ''} "
+                        f"{f.get('id_attr') or ''}"
+                    ).lower()
+                ]
+                chosen_file = resume_flds[0] if resume_flds else None
                 resume_payload = {
                     "filename": fname,
                     "file_type": ftype,
                     "content_base64": b64,
-                    "field_key": file_flds[0].get("field_key") if file_flds else None,
+                    "field_key": chosen_file.get("field_key") if chosen_file else None,
                     "locator_strategies": (
-                        list(file_flds[0].get("locator_strategies") or []) if file_flds else []
+                        list(chosen_file.get("locator_strategies") or []) if chosen_file else []
                     ),
                 }
-            except BrowserAutomationError:
+            except BrowserAutomationError as exc:
                 resume_payload = None
+                resume_unavailable_reason = exc.message
+        else:
+            resume_unavailable_reason = "Authorized resume record could not be found."
 
     return WorkerClaimedJobPayload(
         job_id=job.id,
@@ -452,6 +467,7 @@ async def _build_claim_payload(
         wait_seconds=float(req_meta.get("wait_seconds", 1.5)),
         fields=fields,
         resume=resume_payload,
+        resume_unavailable_reason=resume_unavailable_reason,
     )
 
 
@@ -730,11 +746,65 @@ async def submit_worker_job_result(
                         if unanswered > 0
                         else AutofillSessionStatus.CANDIDATE_REVIEW.value
                     )
+            field_results = list(fill_res.get("field_results") or [])
+            filled_fields = [
+                {
+                    "field_key": fr.get("field_key"),
+                    "label": fr.get("label"),
+                    "mapping_source": fr.get("mapping_source"),
+                    "status": fr.get("status"),
+                }
+                for fr in field_results
+                if fr.get("status") in ("filled", "verified")
+            ]
+            skipped_fields = [
+                {
+                    "field_key": fr.get("field_key"),
+                    "label": fr.get("label"),
+                    "reason": fr.get("reason"),
+                    "status": fr.get("status"),
+                }
+                for fr in field_results
+                if str(fr.get("status") or "").startswith("skipped")
+            ]
+            failed_errors = [
+                {
+                    "field_key": fr.get("field_key"),
+                    "label": fr.get("label"),
+                    "reason": fr.get("reason"),
+                }
+                for fr in field_results
+                if fr.get("status") == "failed"
+            ]
+            manual_input_required = [
+                {
+                    "field_key": m.field_key,
+                    "label": m.label,
+                    "reason": m.reason,
+                }
+                for m in (getattr(map_res, "missing_required_fields", None) or [])
+                if m.field_key and not saved_answers.get(str(m.field_key), "").strip()
+            ]
+            resume_status_val = str(fill_res.get("resume_status") or "not_applicable")
+            resume_reason_val = fill_res.get("resume_reason")
+            if resume_status_val in ("failed", "skipped_unsupported", "skipped_missing"):
+                failed_errors.append(
+                    {
+                        "field_key": "resume",
+                        "label": "Resume Attachment",
+                        "reason": resume_reason_val or f"Resume status: {resume_status_val}",
+                    }
+                )
             job.status = WorkerJobStatus.COMPLETED.value
             job.result_payload = {
                 "filled_count": int(fill_res.get("filled_count", 0)),
                 "verified_count": int(fill_res.get("verified_count", 0)),
-                "resume_status": str(fill_res.get("resume_status") or "not_applicable"),
+                "resume_status": resume_status_val,
+                "resume_reason": resume_reason_val,
+                "filled_fields": filled_fields,
+                "skipped_fields": skipped_fields,
+                "manual_input_required": manual_input_required,
+                "errors": failed_errors,
             }
         elif job.job_type == WorkerJobType.VERIFY_PORTAL_SUBMISSION.value:
             ver_res = dict(req.verify_result or {})
