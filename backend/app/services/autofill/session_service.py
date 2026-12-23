@@ -163,7 +163,11 @@ async def prepare_autofill_session(
     """
     Validate and prepare an application autofill session for the authenticated candidate.
     """
-    if not settings.AUTOFILL_ENABLED:
+    if not (
+        settings.AUTOFILL_ENABLED
+        or is_browser_worker_configured()
+        or await is_polling_worker_online(db)
+    ):
         raise AutofillDisabledError(
             "External application autofill preparation is currently disabled in system settings."
         )
@@ -2936,7 +2940,7 @@ async def start_single_opportunity_application(
         )
         await cache.invalidate_prefix(f"apps:list:{profile.id}")
 
-    # Run direct worker OR local Playwright OR enqueue for connected outbound polling worker
+    # Run direct worker OR enqueue for connected outbound polling worker OR local Playwright
     worker_job: AutofillWorkerJob | None = None
     if is_browser_worker_configured():
         await db.commit()
@@ -2945,15 +2949,6 @@ async def start_single_opportunity_application(
             session=session,
             resume=resume,
             open_interactive=request.open_interactive,
-        )
-        session.updated_at = datetime.now(UTC)
-    elif settings.AUTOFILL_ENABLED and find_spec("playwright") is not None:
-        await db.commit()
-        await db.refresh(session)
-        await _run_local_playwright_inspect_and_fill(
-            session=session,
-            resume=resume,
-            resolve_dns=resolve_dns,
         )
         session.updated_at = datetime.now(UTC)
     elif await is_polling_worker_online(db):
@@ -2965,6 +2960,15 @@ async def start_single_opportunity_application(
                 "open_interactive": request.open_interactive,
                 "allow_direct_career": allow_direct,
             },
+        )
+        session.updated_at = datetime.now(UTC)
+    elif settings.AUTOFILL_ENABLED and find_spec("playwright") is not None:
+        await db.commit()
+        await db.refresh(session)
+        await _run_local_playwright_inspect_and_fill(
+            session=session,
+            resume=resume,
+            resolve_dns=resolve_dns,
         )
         session.updated_at = datetime.now(UTC)
 
