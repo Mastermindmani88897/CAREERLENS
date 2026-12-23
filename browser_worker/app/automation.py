@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from .config import worker_settings
 from .schemas import (
@@ -30,6 +30,7 @@ from .security import WorkerURLError, validate_portal_url
 logger = logging.getLogger("careerlens.browser_worker")
 
 _BLOCKED_RESOURCE_TYPES = frozenset({"media", "websocket", "eventsource"})
+_MAX_REDIRECT_HOPS = 10
 
 _CAPTCHA_MARKERS = (
     "verify you are human",
@@ -200,8 +201,10 @@ class ActiveBrowserSession:
     expires_at: datetime
     dns_pin: dict[str, tuple[str, ...]] = field(default_factory=dict)
     temp_dirs: list[Path] = field(default_factory=list)
+    popup_pages: list[Any] = field(default_factory=list)
 
     async def close(self) -> None:
+        self.popup_pages.clear()
         for tdir in self.temp_dirs:
             try:
                 for p in tdir.iterdir():
@@ -278,6 +281,29 @@ def _is_session_alive(sess: ActiveBrowserSession | None) -> bool:
     return True
 
 
+def _sanitize_url_for_log(raw_url: str) -> str:
+    """Return only scheme://host for logs — never query strings, paths, tokens, or PII."""
+    try:
+        parsed = urlparse((raw_url or "").strip())
+        scheme = (parsed.scheme or "unknown").lower()
+        host = (parsed.hostname or "unknown").lower()
+        return f"{scheme}://{host}"
+    except Exception:
+        return "invalid-url"
+
+
+def _count_redirect_chain(request: Any) -> int:
+    """Count HTTP redirect hops for this specific request chain safely."""
+    hops = 0
+    seen: set[int] = set()
+    prev = getattr(request, "redirected_from", None)
+    while prev is not None and id(prev) not in seen and hops <= _MAX_REDIRECT_HOPS + 5:
+        seen.add(id(prev))
+        hops += 1
+        prev = getattr(prev, "redirected_from", None)
+    return hops
+
+
 async def _safe_route_call(coro: Any, action_name: str) -> None:
     """Await a Playwright route action while tolerating page-closure races cleanly."""
     try:
@@ -286,7 +312,7 @@ async def _safe_route_call(coro: Any, action_name: str) -> None:
         if _is_target_closed_error(exc):
             logger.debug("[worker.ssrf] Ignored %s on closed target.", action_name)
             return
-        logger.debug("[worker.ssrf] Route %s failed (%s).", action_name, type(exc).__name__)
+        logger.warning("[worker.ssrf] Route %s failed (%s).", action_name, type(exc).__name__)
 
 
 class WorkerSessionManager:
@@ -395,7 +421,7 @@ class WorkerSessionManager:
         browser = None
         context = None
         nav_block_reason: list[str] = []
-        redirect_hops = [0]
+        popup_pages: list[Any] = []
         try:
             browser = await pw.chromium.launch(
                 headless=use_headless,
@@ -403,9 +429,43 @@ class WorkerSessionManager:
             )
             context = await browser.new_context(accept_downloads=False)
 
+            def _on_popup_page(new_page: Any) -> None:
+                popup_pages.append(new_page)
+                logger.info(
+                    "[worker.popup] Tracked new tab in session %s (open_popups=%d).",
+                    session_id,
+                    len(popup_pages),
+                )
+
+                def _on_popup_close(*_args: Any) -> None:
+                    try:
+                        popup_pages.remove(new_page)
+                    except ValueError:
+                        pass
+                    logger.debug(
+                        "[worker.popup] Popup closed in session %s (open_popups=%d).",
+                        session_id,
+                        len(popup_pages),
+                    )
+
+                try:
+                    new_page.on("close", _on_popup_close)
+                except Exception:
+                    pass
+
+            try:
+                context.on("page", _on_popup_page)
+            except Exception:
+                pass
+
             async def _route_guard(route: Any) -> None:
                 req = route.request
                 if req.resource_type in _BLOCKED_RESOURCE_TYPES:
+                    logger.debug(
+                        "[worker.ssrf] stage=resource_type blocked=%s target=%s",
+                        req.resource_type,
+                        _sanitize_url_for_log(req.url),
+                    )
                     await _safe_route_call(route.abort("blockedbyclient"), "abort")
                     return
                 req_url = req.url.strip()
@@ -424,8 +484,9 @@ class WorkerSessionManager:
                     )
                 except WorkerURLError as exc:
                     logger.warning(
-                        "[worker.ssrf] Blocked %s request to disallowed target: %s",
+                        "[worker.ssrf] stage=precheck kind=%s target=%s reason=%s",
                         "navigation" if is_nav else "subresource",
+                        _sanitize_url_for_log(req_url),
                         exc,
                     )
                     if is_nav and not nav_block_reason:
@@ -439,42 +500,127 @@ class WorkerSessionManager:
                     resp = await route.fetch(max_redirects=0)
                 except Exception as exc:
                     if _is_target_closed_error(exc):
-                        logger.debug("[worker.ssrf] Route fetch skipped on closed target.")
+                        logger.debug("[worker.ssrf] stage=route_fetch skipped on closed target.")
                         return
-                    logger.debug("[worker.ssrf] Route fetch aborted (%s)", type(exc).__name__)
+                    logger.warning(
+                        "[worker.ssrf] stage=route_fetch kind=%s target=%s error=%s",
+                        "navigation" if is_nav else "subresource",
+                        _sanitize_url_for_log(req_url),
+                        type(exc).__name__,
+                    )
                     await _safe_route_call(route.abort("failed"), "abort")
                     return
 
-                if resp.status in (301, 302, 303, 307, 308):
-                    redirect_hops[0] += 1
-                    if redirect_hops[0] > 10:
-                        msg = "Excessive portal HTTP redirects aborted."
+                # Validate every 30x redirect hop in Python (per-request, capped at
+                # _MAX_REDIRECT_HOPS) because Playwright does not re-enter context.route()
+                # after route.fulfill(response=resp) returns a 3xx.
+                current_url = req_url
+                fetch_method = (req.method or "GET").upper()
+                switched_to_get = False
+                hops = 0
+                final_verified_redirect: str | None = None
+                while resp.status in (301, 302, 303, 307, 308):
+                    hops += 1
+                    if hops > _MAX_REDIRECT_HOPS:
+                        msg = (
+                            f"Excessive portal HTTP redirects aborted "
+                            f"(hops={hops} > {_MAX_REDIRECT_HOPS})."
+                        )
+                        logger.warning(
+                            "[worker.ssrf] stage=redirect_limit kind=%s target=%s hops=%d",
+                            "navigation" if is_nav else "subresource",
+                            _sanitize_url_for_log(current_url),
+                            hops,
+                        )
                         if is_nav and not nav_block_reason:
                             nav_block_reason.append(msg)
                         await _safe_route_call(route.abort("blockedbyclient"), "abort")
                         return
-                    loc_header = resp.headers.get("location") or resp.headers.get("Location")
-                    if loc_header:
-                        next_url = urljoin(req_url, loc_header.strip())
-                        try:
-                            await asyncio.to_thread(
-                                validate_portal_url,
-                                next_url,
-                                resolve_dns=True,
-                                session_dns_pin=dns_pin,
-                                is_navigation=is_nav,
+
+                    loc_header = None
+                    for hk, hv in resp.headers.items():
+                        if hk.lower() == "location":
+                            loc_header = hv
+                            break
+                    if not loc_header:
+                        break
+
+                    next_url = urljoin(current_url, loc_header.strip())
+                    try:
+                        await asyncio.to_thread(
+                            validate_portal_url,
+                            next_url,
+                            resolve_dns=True,
+                            session_dns_pin=dns_pin,
+                            is_navigation=is_nav,
+                        )
+                    except WorkerURLError as exc:
+                        logger.warning(
+                            "[worker.ssrf] stage=redirect_target kind=%s status=%s "
+                            "target=%s reason=%s",
+                            "navigation" if is_nav else "subresource",
+                            resp.status,
+                            _sanitize_url_for_log(next_url),
+                            exc,
+                        )
+                        if is_nav and not nav_block_reason:
+                            nav_block_reason.append(f"Blocked unsafe redirect: {exc}")
+                        await _safe_route_call(route.abort("blockedbyclient"), "abort")
+                        return
+
+                    # HTTP spec: 303 always switches to GET; 301/302 after POST/PUT/DELETE
+                    # switch to GET in browsers; 307/308 preserve the original method.
+                    if resp.status == 303 or (
+                        resp.status in (301, 302) and fetch_method in ("POST", "PUT", "DELETE")
+                    ):
+                        fetch_method = "GET"
+                        switched_to_get = True
+
+                    fetch_kwargs: dict[str, Any] = {
+                        "url": next_url,
+                        "max_redirects": 0,
+                    }
+                    if switched_to_get:
+                        stripped_headers = {
+                            k: v
+                            for k, v in req.headers.items()
+                            if k.lower() not in ("content-length", "content-type")
+                        }
+                        fetch_kwargs["method"] = "GET"
+                        fetch_kwargs["headers"] = stripped_headers
+
+                    final_verified_redirect = next_url
+                    current_url = next_url
+                    # Follow redirects internally so every hop is SSRF-validated before
+                    # Chromium connects to the destination.
+                    try:
+                        resp = await route.fetch(**fetch_kwargs)
+                    except Exception as exc:
+                        if _is_target_closed_error(exc):
+                            logger.debug(
+                                "[worker.ssrf] stage=route_fetch skipped on closed target."
                             )
-                        except WorkerURLError as exc:
-                            logger.warning(
-                                "[worker.ssrf] Blocked %s HTTP %s redirect: %s",
-                                "navigation" if is_nav else "subresource",
-                                resp.status,
-                                exc,
-                            )
-                            if is_nav and not nav_block_reason:
-                                nav_block_reason.append(f"Blocked unsafe redirect: {exc}")
-                            await _safe_route_call(route.abort("blockedbyclient"), "abort")
                             return
+                        logger.warning(
+                            "[worker.ssrf] stage=route_fetch kind=%s target=%s error=%s",
+                            "navigation" if is_nav else "subresource",
+                            _sanitize_url_for_log(current_url),
+                            type(exc).__name__,
+                        )
+                        await _safe_route_call(route.abort("failed"), "abort")
+                        return
+
+                if is_nav and final_verified_redirect is not None:
+                    # Update browser URL bar to the verified final employer origin so
+                    # relative assets and form actions resolve against the employer site.
+                    await _safe_route_call(
+                        route.fulfill(
+                            status=303 if switched_to_get else 302,
+                            headers={"Location": final_verified_redirect},
+                        ),
+                        "fulfill",
+                    )
+                    return
 
                 await _safe_route_call(route.fulfill(response=resp), "fulfill")
 
@@ -512,6 +658,7 @@ class WorkerSessionManager:
                 expires_at=datetime.now(UTC)
                 + timedelta(minutes=max(5, worker_settings.WORKER_SESSION_TTL_MINUTES)),
                 dns_pin=dns_pin,
+                popup_pages=popup_pages,
             )
             self._active = sess
             return sess
